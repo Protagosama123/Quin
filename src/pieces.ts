@@ -1,0 +1,232 @@
+import { app } from './state';
+import { shown, isTerrain, covers, T, facing, TYPES, SHADES, problem, sized, clamp, itemAt } from './world';
+import { generated, EDGE, shapeCfg, hash } from './terrain';
+import { paintLand, paintMound, paintHills, paintField, paintBoulder, paintSteps, paintTrail, PALETTE, num } from './paint';
+import { hillPonds, pondTiles, drawTrees } from './sky';
+import { pondShape, planWater, waterSystem } from './water';
+import { settle } from './houses';
+import { canopy, shape, cottage, block, hue, view, box, bounds } from './draw';
+
+// ---------- painted pieces: each thing is painted once onto its own canvas, then only moved ----------
+export const MARGIN = 56, pieces = new Map(); // slot -> { key, img }
+app.paintCount = 0;
+export function piece(slot, key, w, h, x, y, depth, fast, paint) {
+  const old = pieces.get(slot);
+  if (old && old.key === key && (fast || !old.fast)) { old.img.setPosition(x - MARGIN, y - MARGIN).setDepth(depth); return; }
+  const full = w + MARGIN * 2, tall = h + MARGIN * 2, res = Math.min(fast ? 0.7 : 1.5, (fast ? 1600 : 4000) / Math.max(full, tall));
+  const name = 'piece' + app.paintCount++;
+  const tex = app.scene.textures.createCanvas(name, Math.ceil(full * res), Math.ceil(tall * res)), c = tex.context;
+  c.scale(res, res);
+  c.translate(MARGIN, MARGIN);
+  paint(c);
+  tex.refresh();
+  const img = app.scene.add.image(x - MARGIN, y - MARGIN, name).setOrigin(0).setScale(1 / res).setDepth(depth);
+  pieces.set(slot, { key, img, fast });
+  if (!old) return;
+  // New strokes fade in over the old ones; nothing pops
+  if (fast) return drop(old.img);
+  img.setAlpha(0);
+  app.scene.tweens.add({ targets: img, alpha: 1, duration: 180, onComplete: () => drop(old.img) });
+}
+export function drop(img) {
+  if (!img.scene) return;
+  const name = img.texture.key;
+  img.destroy();
+  app.scene.textures.remove(name);
+}
+
+// What the ground was last painted from. Scrolls, selections and hovering leave it alone
+export let paintedFrom = '';
+export function drawGround() {
+  const state = JSON.stringify([shown(), app.world.tinted, !!app.preview]);
+  if (state === paintedFrom) return;
+  const rects = shown().filter(isTerrain), heights = new Map();
+  for (const type of ['land', 'gen', 'hill']) for (const r of rects.filter(i => i.type === type)) {
+    for (let z = r.z; z < r.z + r.d; z++) for (let x = r.x; x < r.x + r.w; x++) {
+      if (!covers(r, x, z)) continue;
+      const k = x + ',' + z;
+      heights.set(k, type === 'land' ? 1 : type === 'gen' ? 1 + generated(r).extra[(z - r.z) * r.w + x - r.x] : (heights.get(k) || 0) + (r.h || 1));
+    }
+  }
+  const at = (x, z) => heights.get(x + ',' + z) || 0;
+  const landAt = (x, z) => +rects.some(r => (r.type === 'land' || r.type === 'gen') && covers(r, x, z));
+  const fast = !!app.preview, look = JSON.stringify([app.world.tinted, EDGE]), used = new Set();
+  let depth = 1;
+  const add = (it, key, paint, w = it.w * T, h = it.d * T, z = depth++) => {
+    used.add(it.id);
+    piece(it.id, look + key, w, h, it.x * T, it.z * T, z, fast, paint);
+  };
+  for (const r of rects.filter(i => i.type === 'land')) {
+    const front = [];
+    for (let x = 0; x < r.w; x++) if (!landAt(r.x + x, r.z + r.d)) front.push(x);
+    add(r, ['land', r.w, r.d, r.id, front], c => paintLand(c, r, front));
+  }
+  for (const r of rects.filter(i => i.type === 'hill').sort((a, b) => b.w * b.d - a.w * a.d)) {
+    const tier = Math.max(0, at(r.x + (r.w >> 1), r.z + (r.d >> 1)) - 1);
+    add(r, JSON.stringify(['hill', r.w, r.d, r.h, r.round, r.id, tier]), c => paintMound(c, r, tier));
+  }
+  for (const r of rects.filter(i => i.type === 'gen')) add(r, JSON.stringify(['gen', r.w, r.d, shapeCfg(r.cfg)]), c => paintHills(c, r));
+  for (const f of shown().filter(i => i.type === 'field')) {
+    const open = [];
+    for (let y = 0; y < f.d; y++) for (let x = 0; x < f.w; x++) if (at(f.x + x, f.z + y) && !facing(at, f.x + x, f.z + y)) open.push([x, y]);
+    add(f, JSON.stringify(['field', f.crop, f.id, open]), c => paintField(c, f, open));
+  }
+  for (const b of shown().filter(i => i.type === 'boulder')) add(b, JSON.stringify(['rock', b.w, b.d, b.id]), c => paintBoulder(c, b), b.w * T, b.d * T, 1e5 + (b.z + b.d * 0.85) * T);
+  const roads = new Set(shown().filter(i => i.type === 'path').map(i => i.x + ',' + i.z));
+  for (const it of shown().filter(i => i.type === 'path')) {
+    const joins = [[0, -1], [1, 0], [0, 1], [-1, 0]].filter(([dx, dz]) => roads.has(it.x + dx + ',' + (it.z + dz)));
+    const face = facing(at, it.x, it.z), mid = { x: 16, y: 16 };
+    add(it, JSON.stringify(['path', joins, face, it.x, it.z]), c => {
+      if (face) return paintSteps(c, 16, 0, T, it.x + it.z * 7);
+      if (!joins.length) paintTrail(c, { x: 10, y: 16 }, { x: 22, y: 16 }, it.x + it.z * 7);
+      joins.forEach(([dx, dz], i) => paintTrail(c, mid, { x: 16 + dx * 15, y: 16 + dz * 15 }, it.x * 5 + it.z * 11 + i));
+    }, T, T);
+  }
+  // Water lies over the ground and cliffs, under every shadow, tree and walker
+  const bare = new Set();
+  for (const o of shown()) if (o.type === 'path' || o.type === 'field' || o.type === 'boulder')
+    for (let z = o.z; z < o.z + (o.d || 1); z++) for (let x = o.x; x < o.x + (o.w || 1); x++) bare.add(x + ',' + z);
+  const pools = [];
+  for (const r of [...shown().filter(i => i.type === 'pond'), ...hillPonds(at, bare)]) {
+    const tiles = pondTiles(r, at, bare);
+    pools.push({ it: r, tiles, shape: pondShape(r, tiles), key: JSON.stringify([r.x, r.z, r.w, r.d, r.id, tiles]) });
+  }
+  const flowing = planWater(pools, at, bare, look);
+  waterSystem(pools, flowing, at, fast, used);
+  app.waterTiles = flowing.wet;
+  app.deepTiles = new Set(pools.flatMap(({ it, tiles }) => tiles.map(p => (it.x + p.x) + ',' + (it.z + p.y))));
+  settle(at);
+  for (const [slot, p] of pieces) if (!used.has(slot)) { pieces.delete(slot); drop(p.img); }
+  drawTrees(fast, at);
+  paintedFrom = state;
+}
+
+// Bare cream paper behind everything, with a little grain
+export function makePaper() {
+  const tex = app.scene.textures.createCanvas('paper', 256, 256), c = tex.context;
+  c.fillStyle = PALETTE.paper;
+  c.fillRect(0, 0, 256, 256);
+  c.strokeStyle = PALETTE.grain;
+  c.lineCap = 'round';
+  for (let i = 0; i < 420; i++) {
+    const x = 6 + hash(i, 1, 1) * 244, y = 6 + hash(i, 2, 1) * 244, a = hash(i, 3, 1) * 6.3, len = 1 + hash(i, 4, 1) * 5;
+    c.lineWidth = 0.6 + hash(i, 5, 1);
+    c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len); c.stroke();
+  }
+  tex.refresh();
+  return app.scene.add.tileSprite(0, 0, 256, 256, 'paper').setOrigin(0).setDepth(0);
+}
+
+// Resize handles sit on the corners and edge middles of the selected land or hill
+export function handles(r) {
+  const xs = { w: r.x * T, '': (r.x + r.w / 2) * T, e: (r.x + r.w) * T };
+  const zs = { n: r.z * T, '': (r.z + r.d / 2) * T, s: (r.z + r.d) * T };
+  const out = [];
+  for (const v in zs) for (const h in xs) if (v + h) out.push({ dir: v + h, x: xs[h], y: zs[v] });
+  return out;
+}
+
+export function dab(g, x, y, body, light, size = 1) {
+  g.fillStyle(num(body)).fillEllipse(x, y, 17 * size, 15 * size);
+  g.fillStyle(num(light)).fillEllipse(x - 3 * size, y - 3 * size, 6 * size, 3 * size);
+}
+export function drawThings() {
+  app.things.clear();
+  app.things.setDepth(1e6);
+  const list = [];
+  const push = (bottom, paint) => list.push({ bottom, paint });
+  for (const it of shown()) {
+    if (TYPES[it.type].terrain || it.type === 'path' || it.type === 'field' || it.type === 'grass' || it.type === 'pond' || it.type === 'boulder' || (app.playing && it.type === 'spawn')) continue;
+    if (it.type === 'forest') {
+      for (let z = it.z; z < it.z + it.d; z++) for (let x = it.x; x < it.x + it.w; x++) {
+        const seed = Math.abs(x * 37 + z * 61);
+        push((z + 1) * T, () => canopy(x * T + 12 + seed % 9, z * T + 12 + seed % 7, 17 + seed % 4, seed));
+      }
+      continue;
+    }
+    const s = shape(it);
+    const jx = it.type === 'hut' ? (it.id * 7) % 9 - 4 : 0, jy = it.type === 'hut' ? (it.id * 5) % 7 - 3 : 0;
+    push(s.bottom + jy, () => {
+      // The neutral view keeps plain boxes
+      if (app.world.tinted && it.type === 'house') cottage(s.x, s.w, s.bottom, 30, 28, it.shade);
+      else if (app.world.tinted && it.type === 'hut') cottage(s.x + jx, s.w, s.bottom + jy, 18, 17, it.shade);
+      else if (app.world.tinted && it.type === 'tree') canopy(s.x + 8, s.bottom - 20, 14, it.id);
+      else if (it.type === 'spawn') dab(app.things, s.x + s.w / 2, (it.z + 0.5) * T, 'mark', 'w2');
+      else {
+        app.things.fillStyle(0x000000, 0.2).fillRect(s.x + 4, s.bottom - 4, s.w, 7);
+        block(app.things, it.type === 'rock' ? hue(SHADES[it.shade], 0xc9c6bb) : SHADES[it.shade], s.x, s.bottom, s.w, s.top, s.front);
+      }
+    });
+  }
+  app.hero.setVisible(!!app.player);
+  if (app.player) {
+    const x = app.player.x * T + T / 2, y = app.player.z * T + T / 2 + 6;
+    app.hero.setPosition(x, y).setDepth(1e5 + y); // sorts by her feet, like the trees
+  }
+  // Nearer things are drawn over farther ones
+  list.sort((a, b) => a.bottom - b.bottom).forEach(i => i.paint());
+  if (app.playing) return;
+  const sel = shown().find(i => i.id === app.selected);
+  const outline = (it, color) => {
+    const t = TYPES[it.type];
+    app.things.lineStyle(2 / view.zoom, color).strokeRect(it.x * T, it.z * T, (it.w || t.w) * T, (it.d || t.d) * T);
+  };
+  // Anything left hanging by a terrain change is marked in red
+  for (const i of shown()) if (problem(i)) outline(i, 0xb91c1c);
+  if (sel) outline(sel, 0x18181b);
+  if (sel && sized(sel)) {
+    const size = 10 / view.zoom;
+    for (const h of handles(sel)) {
+      box(app.things, 0xffffff, h.x - size / 2, h.y - size / 2, size, size);
+      app.things.lineStyle(1.5 / view.zoom, 0x18181b).strokeRect(h.x - size / 2, h.y - size / 2, size, size);
+    }
+  }
+  // Water is only painted on release, so show where a dragged pond will lie
+  if (app.preview) for (const p of app.preview) if (p.type === 'pond' && !app.world.items.includes(p))
+    app.things.fillStyle(num('q2'), 0.7).fillEllipse((p.x + p.w / 2) * T, (p.z + p.d / 2) * T, p.w * T * 0.86, p.d * T * 0.82);
+  if (app.ghost && !sized(app.ghost)) {
+    const bad = problem(app.ghost);
+    const s = shape(app.ghost);
+    app.things.fillStyle(bad ? 0x18181b : 0xffffff, 0.55).fillRect(s.x, s.bottom - s.top - s.front, s.w, s.top + s.front);
+    outline(app.ghost, bad ? 0x18181b : 0xffffff);
+  }
+}
+
+export function draw() {
+  if (!app.scene) return;
+  drawGround();
+  drawThings();
+}
+
+// The camera follows the player in Play, and is free to pan and zoom otherwise
+export function aim() {
+  const cam = app.scene.cameras.main;
+  cam.setZoom(app.player ? 2 : view.zoom);
+  if (app.player) cam.centerOn(app.player.x * T + T / 2, app.player.z * T + T / 2);
+  else cam.centerOn(view.x, view.y);
+}
+export function fit() {
+  const { x0, z0, x1, z1 } = bounds();
+  view.x = (x0 + x1) * T / 2;
+  view.y = (z0 + z1) * T / 2;
+  view.zoom = clamp(Math.min(app.scene.scale.width / ((x1 - x0 + 2) * T), app.scene.scale.height / ((z1 - z0 + 3) * T)), 0.2, 2);
+}
+
+// Where the pointer is, in the world's pixels
+export function point(e) {
+  const r = app.scene.game.canvas.getBoundingClientRect();
+  return { px: view.x + (e.clientX - r.left - r.width / 2) / view.zoom, py: view.y + (e.clientY - r.top - r.height / 2) / view.zoom };
+}
+export function pick(e) {
+  const { px, py } = point(e);
+  const x = Math.floor(px / T), z = Math.floor(py / T);
+  // Frontmost drawn block under the pointer wins, then the tile, then the smallest hill or land
+  const front = app.world.items.filter(i => !sized(i) && i.type !== 'path').sort((a, b) => shape(b).bottom - shape(a).bottom).find(i => {
+    const s = shape(i);
+    return px >= s.x && px <= s.x + s.w && py >= s.bottom - s.top - s.front && py <= s.bottom;
+  });
+  const rank = i => i.type === 'land' || i.type === 'gen' ? 2 : i.type === 'hill' ? 1 : 0;
+  const under = app.world.items.filter(i => sized(i) && covers(i, x, z))
+    .sort((a, b) => rank(a) - rank(b) || a.w * a.d - b.w * b.d)[0];
+  return { cell: [x, z], px, py, item: front || itemAt(x, z) || under || null };
+}

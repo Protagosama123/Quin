@@ -1,6 +1,6 @@
-// Run: node test.js   (no dependencies; loads the script out of index.html with a stub page)
+// Run: npm test   (bundles src/ and loads it with a stub page)
 const fs = require('fs'), vm = require('vm'), assert = require('assert'), crypto = require('crypto');
-const src = fs.readFileSync(__dirname + '/index.html', 'utf8').match(/<script>\n('use strict';[\s\S]*?)<\/script>/)[1];
+const src = require('./build').exposed();
 
 function load(store = {}, full = false) {
   const el = () => new Proxy({ style: {}, classList: { toggle() {}, add() {}, remove() {} }, children: [], value: '', dataset: {} },
