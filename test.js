@@ -41,6 +41,15 @@ const full = load({}, true);
 full.run('save(); say(HELP)');
 assert.match(full.els.msg.textContent, /Could not save/);
 
+// The warning goes away once saving works again; the load notice shows once
+full.run('localStorage.setItem = () => {}; save(); say("x"); say(HELP)');
+assert.doesNotMatch(full.els.msg.textContent, /Could not save/);
+const once = load({ [KEY]: '{bad' });
+once.run('say(HELP)');
+assert.match(once.els.msg.textContent, /could not be read/);
+once.run('say("x"); say(HELP)');
+assert.doesNotMatch(once.els.msg.textContent, /could not be read/);
+
 // Ponds stop her; streams and bridges-by-path do not; standing in water lets her wade out
 const walk = load();
 walk.run("world.items = [terrainItem(1, 'land', 0, 0, 20, 20)]; player = { x: 4, z: 5 }; deepTiles = new Set(['5,5', '6,5'])");

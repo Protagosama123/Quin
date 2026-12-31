@@ -115,7 +115,6 @@ const TYPES = {
 };
 const SHADES = [0xfafafa, 0xa1a1aa, 0x71717a, 0x3f3f46, 0x18181b];
 
-// Rivers are switched off while the look is being worked out. Set to true to bring them back.
 const GEN = { seed: 7, scale: 29, hills: 50, levels: 3, peak: 12, ridge: 0, zone: 0, spread2: 75, spread3: 75, spread4: 75, vary1: 0, vary2: 0, vary3: 0, vary4: 0, edge: 40, hillMin: 12, stairs: 1, trees: 35, water: 50, houses: 40 };
 const LIMITS = { seed: [1, 99999], scale: [3, 60], hills: [0, 80], levels: [1, 4], peak: [0, 40], ridge: [0, 100], zone: [0, 100], spread2: [0, 100], spread3: [0, 100], spread4: [0, 100], vary1: [0, 100], vary2: [0, 100], vary3: [0, 100], vary4: [0, 100], edge: [0, 100], hillMin: [0, 200], stairs: [0, 1], trees: [0, 100], water: [0, 100], houses: [0, 100] };
 let preview = null; // the items as they would be, while something is being dragged
@@ -209,7 +208,7 @@ function upgrade(data) {
 }
 
 
-let world = starter(), saveWarning = '', keepOld = false;
+let world = starter(), saveWarning = '', loadNotice = '', keepOld = false;
 let stored = null, loaded = false;
 try {
   stored = localStorage.getItem(KEY);
@@ -222,7 +221,7 @@ if (stored && !loaded) try {
   let n = 1;
   while (![null, stored].includes(localStorage.getItem(KEY + '-unreadable-' + n))) n++;
   localStorage.setItem(KEY + '-unreadable-' + n, stored);
-  saveWarning = 'Your saved village could not be read. A copy was kept, and this is a fresh map.';
+  loadNotice = 'Your saved village could not be read. A copy was kept, and this is a fresh map.';
 } catch (e) {
   keepOld = true;
   saveWarning = 'Your saved village could not be read. It is left as it was, so nothing here is being saved.';
@@ -237,6 +236,7 @@ const say = text => {
   const msg = $('msg');
   clearTimeout(toastTimer);
   if (text === HELP && saveWarning) text = saveWarning;
+  if (text === HELP && loadNotice) { text = loadNotice; loadNotice = ''; }
   if (text === HELP && helped) return msg.classList.add('off');
   if (text === HELP) helped = true;
   msg.textContent = text;
@@ -247,7 +247,7 @@ const HELP = 'Drag to move. Pull the handles to resize. Scroll to zoom, drag emp
 
 function save() {
   if (keepOld) return say(saveWarning);
-  try { localStorage.setItem(KEY, JSON.stringify(world)); } catch (e) {
+  try { localStorage.setItem(KEY, JSON.stringify(world)); saveWarning = ''; } catch (e) {
     saveWarning = 'Could not save here. Use Save / Load to copy your village.';
     say(saveWarning);
   }
@@ -1709,8 +1709,6 @@ function drawTrees(fast, at) {
   }
 }
 
-// ---------- water: a spring lake up high, streams that drop off the cliffs, a pool at the foot ----------
-
 // A pond the user drags out, on land or on a hill: a rounded pool that stays off the cliff faces
 function pondTiles(it, at, bare) {
   const list = [], level = at(it.x + (it.w >> 1), it.z + (it.d >> 1));
@@ -1770,13 +1768,6 @@ function hillPonds(at, bare) {
 }
 
 let reflectStale = true, waterClock = 0;
-
-// lakes: [{ set of 'x,y' tiles }], runs: [[{ x, y, fall }]] in tile units local to the item
-// The outlines the cliffs are painted from, so water and rock agree on where every ledge is
-
-// ---------- water, painted like the hills: flat shapes, broad strokes, the same grass edge round the bank ----------
-
-// ---------- rivers: one unbroken current from the spring to the foot, curving on the flat and pouring over ledges ----------
 
 // One brush mark per colour, painted once, then moved and faded to make the water live
 function mark(tone) {
