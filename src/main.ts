@@ -1,0 +1,17 @@
+import './world';
+import './edit';
+import './panels';
+import './draw';
+import './terrain';
+import './paint';
+import './trees';
+import './wind';
+import './sky';
+import './water';
+import './houses';
+import './pieces';
+import './input';
+import './play';
+import './toolbox';
+import './character';
+import './scene';

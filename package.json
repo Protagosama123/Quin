@@ -1,0 +1,14 @@
+{
+  "name": "quin",
+  "private": true,
+  "scripts": {
+    "build": "node build.js",
+    "check": "tsc",
+    "test": "node test.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "phaser": "^4.3.0",
+    "typescript": "^7.1.2"
+  }
+}
