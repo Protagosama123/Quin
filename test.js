@@ -1,0 +1,53 @@
+// Run: node test.js   (no dependencies; loads the script out of index.html with a stub page)
+const fs = require('fs'), vm = require('vm'), assert = require('assert'), crypto = require('crypto');
+const src = fs.readFileSync(__dirname + '/index.html', 'utf8').match(/<script>\n('use strict';[\s\S]*?)<\/script>/)[1];
+
+function load(store = {}, full = false) {
+  const el = () => new Proxy({ style: {}, classList: { toggle() {}, add() {}, remove() {} }, children: [], value: '', dataset: {} },
+    { get: (t, k) => k in t ? t[k] : ['parentElement', 'firstElementChild', 'lastElementChild'].includes(k) ? el() : () => el() });
+  const els = {};
+  const ctx = { console, setTimeout: () => 0, clearTimeout() {}, queueMicrotask() {}, addEventListener() {}, navigator: {},
+    localStorage: { getItem: k => k in store ? store[k] : null, setItem: (k, v) => { if (full) throw new Error('quota'); store[k] = v; } },
+    document: { getElementById: i => els[i] || (els[i] = el()), createElement: el, querySelectorAll: () => [], body: el(), activeElement: el() },
+    Phaser: { Scene: class {}, AUTO: 0, Scale: {}, BlendModes: {}, Game: class {} }, window: { Phaser: true } };
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx);
+  return { run: s => vm.runInContext(s, ctx), els, store };
+}
+
+// Hills: the same seed and settings must keep giving the same hill
+const hills = load().run(`JSON.stringify([[7,44,39,70],[1234,20,18,50],[99,30,25,80]].map(([seed,w,d,h]) => {
+  const g = generated({ type: 'gen', x: 0, z: 0, w, d, cfg: { ...GEN, seed, hills: h, levels: 4 } });
+  return [[...g.extra].join(''), [...g.stairs].sort(), [...g.dirt].sort()];
+}))`);
+const hash = crypto.createHash('sha1').update(hills).digest('hex');
+if (process.argv.includes('--hash')) { console.log(hash); process.exit(); }
+assert.strictEqual(hash, 'ee48c3c4eae2d78047fa45ae1fc55c47a8667df7', 'hill shapes changed');
+
+// A save that cannot be read is copied aside before anything can write over it
+const KEY = load().run('KEY');
+for (const bad of ['{not json', '{"items":[{"type":"nope"}]}']) {
+  const game = load({ [KEY]: bad });
+  game.run('save()');
+  assert.strictEqual(game.store[KEY + '-unreadable-1'], bad);
+}
+// If even the copy cannot be stored, the old save is left alone
+const stuck = load({ [KEY]: '{not json' }, true);
+stuck.run('save()');
+assert.strictEqual(stuck.store[KEY], '{not json');
+
+// A save that fails is said out loud, and the help line does not cover it
+const full = load({}, true);
+full.run('save(); say(HELP)');
+assert.match(full.els.msg.textContent, /Could not save/);
+
+// Ponds stop her; streams and bridges-by-path do not; standing in water lets her wade out
+const walk = load();
+walk.run("world.items = [terrainItem(1, 'land', 0, 0, 20, 20)]; player = { x: 4, z: 5 }; deepTiles = new Set(['5,5', '6,5'])");
+assert.strictEqual(walk.run('canStand(5, 5)'), false);
+assert.strictEqual(walk.run('canStand(3, 5)'), true);
+walk.run("world.items.push({ id: 2, type: 'path', x: 5, z: 5 })");
+assert.strictEqual(walk.run('canStand(5, 5)'), true);
+walk.run('world.items.pop(); player = { x: 5, z: 5 }');
+assert.strictEqual(walk.run('canStand(6, 5)'), true);
+console.log('all tests passed');

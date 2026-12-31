@@ -116,7 +116,6 @@ const TYPES = {
 const SHADES = [0xfafafa, 0xa1a1aa, 0x71717a, 0x3f3f46, 0x18181b];
 
 // Rivers are switched off while the look is being worked out. Set to true to bring them back.
-const RIVERS = false;
 const GEN = { seed: 7, scale: 29, hills: 50, levels: 3, peak: 12, ridge: 0, zone: 0, spread2: 75, spread3: 75, spread4: 75, vary1: 0, vary2: 0, vary3: 0, vary4: 0, edge: 40, hillMin: 12, stairs: 1, trees: 35, water: 50, houses: 40 };
 const LIMITS = { seed: [1, 99999], scale: [3, 60], hills: [0, 80], levels: [1, 4], peak: [0, 40], ridge: [0, 100], zone: [0, 100], spread2: [0, 100], spread3: [0, 100], spread4: [0, 100], vary1: [0, 100], vary2: [0, 100], vary3: [0, 100], vary4: [0, 100], edge: [0, 100], hillMin: [0, 200], stairs: [0, 1], trees: [0, 100], water: [0, 100], houses: [0, 100] };
 let preview = null; // the items as they would be, while something is being dragged
@@ -210,12 +209,24 @@ function upgrade(data) {
 }
 
 
-let world = starter();
+let world = starter(), saveWarning = '', keepOld = false;
+let stored = null, loaded = false;
 try {
-  const now = localStorage.getItem(KEY);
-  const saved = now ? fillDefaults(JSON.parse(now)) : upgrade(JSON.parse(localStorage.getItem(OLD_KEY)));
-  if (valid(saved)) world = saved;
+  stored = localStorage.getItem(KEY);
+  const saved = stored ? fillDefaults(JSON.parse(stored)) : upgrade(JSON.parse(localStorage.getItem(OLD_KEY)));
+  if (valid(saved)) { world = saved; loaded = true; }
 } catch (e) {}
+// An unreadable save is copied aside, or the next edit would write over it
+// shortcut: the copy has no button to get it back, add one if this ever happens
+if (stored && !loaded) try {
+  let n = 1;
+  while (![null, stored].includes(localStorage.getItem(KEY + '-unreadable-' + n))) n++;
+  localStorage.setItem(KEY + '-unreadable-' + n, stored);
+  saveWarning = 'Your saved village could not be read. A copy was kept, and this is a fresh map.';
+} catch (e) {
+  keepOld = true;
+  saveWarning = 'Your saved village could not be read. It is left as it was, so nothing here is being saved.';
+}
 
 let selected = null, armed = null, ghost = null, playing = false, scene = null;
 const past = [], future = [];
@@ -225,6 +236,7 @@ let toastTimer = 0, helped = false;
 const say = text => {
   const msg = $('msg');
   clearTimeout(toastTimer);
+  if (text === HELP && saveWarning) text = saveWarning;
   if (text === HELP && helped) return msg.classList.add('off');
   if (text === HELP) helped = true;
   msg.textContent = text;
@@ -233,7 +245,13 @@ const say = text => {
 };
 const HELP = 'Drag to move. Pull the handles to resize. Scroll to zoom, drag empty space to pan.';
 
-function save() { try { localStorage.setItem(KEY, JSON.stringify(world)); } catch (e) {} }
+function save() {
+  if (keepOld) return say(saveWarning);
+  try { localStorage.setItem(KEY, JSON.stringify(world)); } catch (e) {
+    saveWarning = 'Could not save here. Use Save / Load to copy your village.';
+    say(saveWarning);
+  }
+}
 
 // Every edit goes through here, so undo, save and all panels stay in step
 function commit(change) {
@@ -409,7 +427,7 @@ function drawPanels() {
     reroll.onclick = () => tune({ seed: it.cfg.seed % 99999 + 1 });
     $('f-info').before(reroll);
     const add = (k, label) => $('f-info').before(slider('f-gen-' + k, label, it.cfg[k], [...LIMITS[k], 1], null, v => tune({ [k]: v })));
-    for (const k in names) if (RIVERS || k !== 'water') add(k, names[k]);
+    for (const k in names) if (k !== 'water') add(k, names[k]);
     for (let n = 1; n <= it.cfg.levels; n++) {
       $('f-info').before(heading('Level ' + n));
       add(n === 1 ? 'hills' : 'spread' + n, n === 1 ? 'Spread % of ground' : 'Spread % of room on level ' + (n - 1));
@@ -525,30 +543,13 @@ function fbm(x, y, seed) {
             valueNoise(x * 4, y * 4, seed + 2)) / 7;
 }
 
-// Ridged noise (Red Blob Games): sharp creases, finer octaves only where the coarser ones are high.
-function ridge(n) { return 2 * (0.5 - Math.abs(0.5 - n)); }
-function ridged(x, y, seed) {
-    var e0 = ridge(valueNoise(x, y, seed + 90));
-    var e1 = 0.5 * ridge(valueNoise(x * 2, y * 2, seed + 91)) * e0;
-    var e2 = 0.25 * ridge(valueNoise(x * 4, y * 4, seed + 92)) * (e0 + e1);
-    return (e0 + e1 + e2) / 1.75;
-}
-
 // Optional island mask (Red Blob Games): blend toward "high in the middle, low at the edge".
 function heights(w, h, cfg, ox, oy, pad) {
     pad = pad || 0;
-    var out = [], mix = Math.min(100, cfg.edge || 0) / 100, rm = Math.min(100, cfg.ridge || 0) / 100, zn = Math.min(100, cfg.zone || 0) / 100;
+    var out = [], mix = Math.min(100, cfg.edge || 0) / 100;
     for (var y = 0; y < h; ++y)
         for (var x = 0; x < w; ++x) {
             var e = fbm((x + ox) / cfg.scale, (y + oy) / cfg.scale, cfg.seed);
-            if (rm > 0) { // mountain ranges: carve creases into the high ground only
-                var up = Math.max(0, Math.min(1, (e - 0.5) / 0.3));
-                e += rm * up * ridged((x + ox) / cfg.scale, (y + oy) / cfg.scale, cfg.seed);
-            }
-            if (zn > 0) { // hill zone: a very slow noise lifts high ground in some regions and flattens it in others
-                var zz = fbm((x + ox) / (cfg.scale * 3.5), (y + oy) / (cfg.scale * 3.5), cfg.seed + 120), upz = Math.max(0, Math.min(1, (e - 0.45) / 0.25));
-                e += zn * 3.2 * (zz - 0.5) * upz;
-            }
             if (mix > 0) {
                 var nx = 2 * (x - pad + 0.5) / (w - 2 * pad) - 1, ny = 2 * (y - pad + 0.5) / (h - 2 * pad) - 1;
                 var d = 1 - (1 - nx * nx) * (1 - ny * ny);
@@ -575,50 +576,9 @@ function cutsFor(values, pct) {
 function bandOf(v, cuts) { return v < cuts[0] ? 0 : v < cuts[1] ? 1 : v < cuts[2] ? 2 : 3; }
 
 function bandField(w, h, cfg, ox, oy) {
-    var P = Math.max(8, Math.ceil((cfg.beach || 0) * 1.5) + 4), W = w + 2 * P, H = h + 2 * P, x, y, i;
+    var P = 8, W = w + 2 * P, H = h + 2 * P, x, y, i;
     var values = heights(W, H, cfg, ox - P, oy - P, P), bands = [];
     for (i = 0; i < W * H; ++i) bands.push(bandOf(values[i], cfg.cuts));
-    var beach = cfg.beach || 0;
-    if (beach > 0) {
-        var R = Math.ceil(beach * 1.5) + 1, out = bands.slice();
-        for (y = 0; y < H; ++y)
-            for (x = 0; x < W; ++x) {
-                if (bands[y * W + x] !== 2) continue;
-                var reach = beach * (0.5 + fbm((x + ox - P) / (cfg.scale * 0.6), (y + oy - P) / (cfg.scale * 0.6), cfg.seed + 70));
-                var best = Infinity;
-                for (var dy = -R; dy <= R; ++dy)
-                    for (var dx = -R; dx <= R; ++dx) {
-                        var X = x + dx, Y = y + dy;
-                        if (X < 0 || Y < 0 || X >= W || Y >= H || bands[Y * W + X] !== 0) continue;
-                        best = Math.min(best, Math.sqrt(dx * dx + dy * dy));
-                    }
-                if (best <= reach) out[y * W + x] = 1;
-            }
-        bands = out;
-    }
-    var peakCuts = cfg.peakCuts || [];
-    if (peakCuts.length) { // stacked hills: band 3 = level 1, band 4 = level 2 ... up to band 6 = level 4
-        for (i = 0; i < W * H; ++i)
-            if (bands[i] === 3) for (var lv = 0; lv < peakCuts.length; ++lv) if (values[i] >= peakCuts[lv]) bands[i] = 4 + lv;
-        // a level-k tile needs hill of level k-1 or more on all 8 sides, so its cliff face never meets the lower edge
-        for (var k = 2; k <= peakCuts.length + 1; ++k) {
-            var changed = true, passes = 0;
-            while (changed && passes++ < 6) {
-                changed = false;
-                var snap = bands.slice();
-                for (y = 0; y < H; ++y)
-                    for (x = 0; x < W; ++x) {
-                        if (snap[y * W + x] < k + 2) continue; // not level k or higher
-                        for (var ey = -1; ey <= 1; ++ey)
-                            for (var ex = -1; ex <= 1; ++ex) {
-                                var qx = x + ex, qy = y + ey;
-                                var q = qx < 0 || qy < 0 || qx >= W || qy >= H ? 0 : snap[qy * W + qx];
-                                if (q < k + 1 && bands[y * W + x] >= k + 2) { bands[y * W + x] = k + 1; changed = true; } // down to level k-1
-                            }
-                    }
-            }
-        }
-    }
     if (cfg.hillMin > 0) { // hills too small to look like hills turn back into grass
         var seen = new Uint8Array(W * H);
         for (i = 0; i < W * H; ++i) {
@@ -639,28 +599,6 @@ function bandField(w, h, cfg, ox, oy) {
             }
             if (cells.length < cfg.hillMin) cells.forEach(function (c) { bands[c] = 2; });
         }
-        // peaks too small go back one level
-        for (var pk = peakCuts.length + 1; pk >= 2; --pk) {
-            seen = new Uint8Array(W * H);
-            for (i = 0; i < W * H; ++i) {
-                if (seen[i] || bands[i] < pk + 2) continue;
-                var st2 = [i], cl2 = [];
-                seen[i] = 1;
-                while (st2.length) {
-                    var c2 = st2.pop(), x2 = c2 % W, y2 = Math.floor(c2 / W);
-                    cl2.push(c2);
-                    DIRS4.forEach(function (d) {
-                        var nx = x2 + d[0], ny = y2 + d[1];
-                        if (nx < 0 || ny < 0 || nx >= W || ny >= H) return;
-                        var n = ny * W + nx;
-                        if (seen[n] || bands[n] < pk + 2) return;
-                        seen[n] = 1;
-                        st2.push(n);
-                    });
-                }
-                if (cl2.length < Math.max(4, cfg.hillMin >> 1)) cl2.forEach(function (c) { bands[c] = pk + 1; });
-            }
-        }
     }
     return {
         P: P,
@@ -673,20 +611,7 @@ function bandField(w, h, cfg, ox, oy) {
 }
 
 function withCuts(size, cfg) {
-    var values = heights(size.w, size.d, cfg, 0, 0);
-    cfg.cuts = cutsFor(values, cfg.pct);
-    delete cfg.peakCut;
-    delete cfg.peakCuts;
-    var levels = Math.max(1, Math.min(MAX_HILL_LEVELS, cfg.levels || 1));
-    if (levels > 1) { // each level up is the top slice of the same height field, a share of the level below
-        var sorted = values.slice().sort(function (a, b) { return a - b; });
-        var share = Math.max(1, cfg.pct[3]) / 100;
-        cfg.peakCuts = [];
-        for (var k = 2; k <= levels; ++k) {
-            share *= cfg['spread' + k] / 100;
-            cfg.peakCuts.push(share > 0 ? Math.max(cfg.cuts[2], sorted[Math.min(sorted.length - 1, Math.floor((1 - share) * sorted.length))]) : Infinity);
-        }
-    }
+    cfg.cuts = cutsFor(heights(size.w, size.d, cfg, 0, 0), cfg.pct);
     return cfg;
 }
 
@@ -835,7 +760,7 @@ const shapeCfg = ({ trees, water, houses, ...rest }) => rest;
 function generated(item) {
   const w = item.w, h = item.d, key = w + 'x' + h + JSON.stringify(shapeCfg(item.cfg));
   if (genCache.has(key)) return genCache.get(key);
-  const cfg = { ...item.cfg, levels: 1, pct: [0, 0, 100 - item.cfg.hills, item.cfg.hills], beach: 0, river: 0 }; // one level of noise; climb() adds the rest
+  const cfg = { ...item.cfg, pct: [0, 0, 100 - item.cfg.hills, item.cfg.hills] }; // one level of noise; climb() adds the rest
   withCuts(item, cfg);
   const field = bandField(w, h, cfg, 0, 0), extra = new Uint8Array(w * h);
   // Step down toward the rim of the piece, so no edge drops two levels at once
@@ -1785,98 +1710,6 @@ function drawTrees(fast, at) {
 }
 
 // ---------- water: a spring lake up high, streams that drop off the cliffs, a pool at the foot ----------
-const waterCache = new WeakMap();
-function waterPlan(item) {
-  const gen = generated(item), amount = RIVERS ? item.cfg.water : 0, cached = waterCache.get(gen);
-  if (cached && cached.amount === amount) return cached;
-  const { extra, stairs, dirt } = gen, w = item.w, h = item.d, seed = item.cfg.seed, trail = new Set(dirt);
-  const at = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? 0 : extra[y * w + x]);
-  const wall = (x, y) => { const k = at(x, y); return k > 0 && (at(x, y + 1) < k || (k > 1 && at(x, y + 2) < k)); };
-  const near = (has, x, y, r) => { for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) if (has(x + dx, y + dy)) return true; return false; };
-  const stair = (x, y) => stairs.has(x + ',' + y), worn = (x, y) => x >= 0 && x < w && trail.has(y * w + x);
-  const plan = { amount, streams: [], lakes: [], pool: [], stones: [], tiles: new Set() };
-  waterCache.set(gen, plan);
-  if (!amount) return plan;
-
-  // Cheapest way down to the land. Water only loses height going south, where the cliff face shows
-  const downhill = (sx, sy) => {
-    const cost = new Map([[sy * w + sx, 0]]), from = new Map(), heap = [[0, sy * w + sx]];
-    const push = e => { let i = heap.push(e) - 1; while (i && heap[(i - 1) >> 1][0] > e[0]) { heap[i] = heap[(i - 1) >> 1]; i = (i - 1) >> 1; } heap[i] = e; };
-    const pop = () => {
-      const top = heap[0], last = heap.pop();
-      if (heap.length) {
-        let i = 0;
-        for (;;) {
-          let c = 2 * i + 1;
-          if (c >= heap.length) break;
-          if (c + 1 < heap.length && heap[c + 1][0] < heap[c][0]) c++;
-          if (heap[c][0] >= last[0]) break;
-          heap[i] = heap[c];
-          i = c;
-        }
-        heap[i] = last;
-      }
-      return top;
-    };
-    while (heap.length) {
-      const [c, i] = pop(), x = i % w, y = Math.floor(i / w);
-      if (c > cost.get(i)) continue;
-      if (!at(x, y)) {
-        const path = [];
-        for (let n = i; n !== undefined; n = from.get(n)) path.unshift({ x: n % w, y: Math.floor(n / w) });
-        return path;
-      }
-      for (const [dx, dy] of DIRS4) {
-        const nx = x + dx, ny = y + dy, n = ny * w + nx;
-        if (nx < 0 || ny < 0 || nx >= w || ny >= h || stair(nx, ny) || at(nx, ny) > at(x, y)) continue;
-        if (at(nx, ny) < at(x, y) && dy !== 1) continue;
-        if (dx && (wall(x, y) || wall(nx, ny))) continue;
-        const next = c + 1 + 5 * valueNoise(nx / 3, ny / 3, seed + 90) + (trail.has(n) ? 8 : 0);
-        if (next < (cost.has(n) ? cost.get(n) : Infinity)) { cost.set(n, next); from.set(n, i); push([next, n]); }
-      }
-    }
-    return null;
-  };
-
-  // A lake fills the level ground around a point
-  const lake = (cx, cy, r) => {
-    const set = new Set();
-    plan.lakes.push(set);
-    for (let y = Math.floor(cy - r); y <= cy + r; y++) for (let x = Math.floor(cx - r - 1); x <= cx + r + 1; x++) {
-      if (x < 0 || y < 0 || x >= w || y >= h || ((x - cx) / (r * 1.3)) ** 2 + ((y - cy) / r) ** 2 > 1) continue;
-      if (at(x, y) !== at(cx, cy) || wall(x, y) || near(stair, x, y, 1) || worn(x, y)) continue;
-      plan.pool.push({ x, y });
-      set.add(x + ',' + y);
-      plan.tiles.add(x + ',' + y);
-    }
-  };
-
-  const springs = [];
-  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
-    if (!at(x, y) || wall(x, y) || near(stair, x, y, 2) || near(worn, x, y, 1)) continue;
-    let level = 0;
-    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) level += at(x + dx, y + dy) === at(x, y) && !wall(x + dx, y + dy);
-    springs.push({ x, y, rank: at(x, y) * 10 + level + hash(x, y, seed + 91) * 3 });
-  }
-  springs.sort((a, b) => b.rank - a.rank);
-  const used = [], radius = 0.9 + amount / 60;
-  for (const s of springs.slice(0, 200)) {
-    if (used.length >= (amount > 70 ? 2 : 1)) break;
-    if (used.some(u => Math.hypot(u.x - s.x, u.y - s.y) < 9)) continue;
-    const path = downhill(s.x, s.y);
-    if (!path) continue;
-    used.push(s);
-    plan.streams.push(path.map(p => ({ x: p.x, y: p.y, fall: wall(p.x, p.y) })));
-    for (const p of path) {
-      plan.tiles.add(p.x + ',' + p.y);
-      if (worn(p.x, p.y)) plan.stones.push(p);
-    }
-    lake(s.x, s.y, radius);
-    const end = path[path.length - 1];
-    lake(end.x, Math.min(h - 1, end.y + 1), radius + 0.5);
-  }
-  return plan;
-}
 
 // A pond the user drags out, on land or on a hill: a rounded pool that stays off the cliff faces
 function pondTiles(it, at, bare) {
@@ -1891,6 +1724,7 @@ function pondTiles(it, at, bare) {
 }
 
 let waterTiles = new Set();
+let deepTiles = new Set(); // pond tiles, too deep to walk through; streams can be waded
 
 // Every hill brings two ponds: a still one on its top (level 3 or 4), and one low down (level 1, less often 2) that may send out a stream
 const HILL_PONDS = [[7, 5], [6, 4], [5, 4], [4, 3]], STREAM_CHANCE = { 1: 0.6, 2: 0.3 };
@@ -1935,424 +1769,14 @@ function hillPonds(at, bare) {
   return made;
 }
 
-const CELL = 2; // the water's shape is worked out on cells this many world px wide
-let bodies = [], reflectStale = true, waterClock = 0;
+let reflectStale = true, waterClock = 0;
 
 // lakes: [{ set of 'x,y' tiles }], runs: [[{ x, y, fall }]] in tile units local to the item
 // The outlines the cliffs are painted from, so water and rock agree on where every ledge is
-const terraceCache = new WeakMap();
-function terraces(item) {
-  const gen = generated(item);
-  if (!terraceCache.has(gen)) {
-    const tiers = [];
-    for (let k = 1; k <= Math.max(0, ...gen.extra); k++)
-      tiers[k] = outlines(gen.extra, item.w, item.d, k).map(l => raise(flowing(l.map(q => ({ x: q.x * T, y: q.y * T }))), item.cfg.seed, item.cfg['vary' + k]));
-    terraceCache.set(gen, tiers);
-  }
-  return terraceCache.get(gen);
-}
-function inLoops(loops, x, y) {
-  let inside = false;
-  for (const l of loops) for (let i = 0, j = l.length - 1; i < l.length; j = i++)
-    if ((l[i].y > y) !== (l[j].y > y) && x < l[i].x + (l[j].x - l[i].x) * (y - l[i].y) / (l[j].y - l[i].y)) inside = !inside;
-  return inside;
-}
-// Is this point on the ground of its level, and not hidden behind a higher ledge or its cliff face?
-function surface(tiers, level, x, y) {
-  if (level && !inLoops((tiers[level] || []).map(s => s.top), x, y)) return false;
-  for (let k = level + 1; k < tiers.length; k++) if (inLoops(tiers[k].map(s => s.base), x, y) || inLoops(tiers[k].map(s => s.top), x, y)) return false;
-  return true;
-}
-// Cut a stream into level stretches joined by falls that run from each ledge's lip to its foot
-function courses(path, item) {
-  const { extra } = generated(item), tiers = terraces(item), seed = item.cfg.seed, runs = [], falls = [];
-  const level = p => extra[p.y * item.w + p.x];
-  const mid = p => ({ x: (p.x + 0.5 + (valueNoise(p.y / 1.7, p.x / 5, seed + 155) - 0.5) * 0.8) * T, y: (p.y + 0.5) * T });
-  let run = { level: level(path[0]), pts: [mid(path[0])] };
-  let line = [mid(path[0])];
-  for (let i = 1; i < path.length; i++) {
-    const from = level(path[i - 1]), to = level(path[i]);
-    if (to >= from) {
-      run.pts.push(mid(path[i]));
-      if (mid(path[i]).y > line[line.length - 1].y - 4 || !line[line.length - 1].foot) line.push(mid(path[i]));
-      continue;
-    }
-    const x = run.pts.length ? run.pts[run.pts.length - 1].x : mid(path[i - 1]).x, guess = path[i].y * T;
-    let lip = null, foot = null;
-    for (let k = from; k > to; k--) {
-      let best = { y: guess, rise: T * 1.3 }, gap = Infinity;
-      for (const s of tiers[k]) s.base.forEach((a, n) => {
-        const m = (n + 1) % s.base.length, b = s.base[m];
-        if ((a.x - x) * (b.x - x) > 0 || a.x === b.x) return;
-        const t = (x - a.x) / (b.x - a.x), y = a.y + (b.y - a.y) * t;
-        if (Math.abs(y - guess) < gap) { gap = Math.abs(y - guess); best = { y, rise: y - (s.top[n].y + (s.top[m].y - s.top[n].y) * t) }; }
-      });
-      if (lip === null) lip = best.y - best.rise;
-      foot = best.y;
-      line = line.filter((p, n) => !n || p.y < best.y - best.rise - 10 || p.fall);
-      line.push({ x, y: best.y - best.rise }, { x, y: best.y, fall: true }, { x, y: best.y + 14, foot: true });
-      falls.push({ x, lip: best.y - best.rise, foot: best.y, level: k - 1 });
-    }
-    run.pts = run.pts.filter(p => p.y < lip - 6);
-    run.pts.push({ x, y: lip - 8 }, { x, y: lip + 14 });
-    runs.push(run);
-    run = { level: to, pts: [{ x, y: foot - 14 }, { x, y: foot + 12 }] };
-    if ((path[i].y + 0.5) * T > foot + 14) run.pts.push(mid(path[i]));
-  }
-  runs.push(run);
-  return { runs, falls, line };
-}
-
-function makeBody(name, it, lakes, lines, falls, stones, seed, open, ground) {
-  const tiles = [];
-  for (const l of lakes) for (const k of l) tiles.push(k.split(',').map(Number));
-  for (const line of lines) for (const p of line) tiles.push([Math.floor(p.x / T), Math.floor(p.y / T)]);
-  for (const f of falls) tiles.push([Math.floor(f.x / T), Math.floor(f.lip / T)], [Math.floor(f.x / T), Math.floor(f.foot / T)]);
-  if (!tiles.length) return null;
-  const tx0 = Math.min(...tiles.map(t => t[0])) - 2, ty0 = Math.min(...tiles.map(t => t[1])) - 2;
-  const tx1 = Math.max(...tiles.map(t => t[0])) + 3, ty1 = Math.max(...tiles.map(t => t[1])) + 3;
-  const S = T / CELL, W = (tx1 - tx0) * S, H = (ty1 - ty0) * S, n = W * H;
-  const water = new Uint8Array(n), along = new Float32Array(n), across = new Float32Array(n).fill(1e9), stream = new Uint8Array(n);
-  const tileOf = (i, j) => [tx0 + Math.floor(i / S), ty0 + Math.floor(j / S)];
-  const runs = [];
-
-  // Lakes: one ragged oval fitted to their tiles, so they read as a single body and not a bunch of dots
-  lakes.forEach((set, li) => {
-    const list = [...set].map(k => k.split(',').map(Number));
-    if (!list.length) return;
-    const xs = list.map(t => t[0]), ys = list.map(t => t[1]);
-    const cx = (Math.min(...xs) + Math.max(...xs) + 1) / 2, cy = (Math.min(...ys) + Math.max(...ys) + 1) / 2;
-    const rx = (Math.max(...xs) - Math.min(...xs) + 1) / 2 * 1.04, ry = (Math.max(...ys) - Math.min(...ys) + 1) / 2 * 1.02;
-    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-      const x = tx0 + (i + 0.5) / S, y = ty0 + (j + 0.5) / S, a = Math.atan2((y - cy) / ry, (x - cx) / rx);
-      const edge = 0.82 + 0.32 * valueNoise(a * 2.3 + 9, li + 0.5, seed + 140);
-      if (Math.hypot((x - cx) / rx, (y - cy) / ry) > edge || !list.some(t => Math.hypot(x - t[0] - 0.5, y - t[1] - 0.5) < 0.8)) continue;
-      if (open(...tileOf(i, j))) water[j * W + i] = 1;
-    }
-  });
-
-  // Streams: a curve through each level stretch, with a width that swells and pinches
-  for (const line of lines) {
-    if (line.length < 2) continue;
-    const at = k => line[clamp(k, 0, line.length - 1)], mid = p => [(p.x - tx0 * T) / CELL, (p.y - ty0 * T) / CELL];
-    let s = 0, last = mid(line[0]);
-    const course = [];
-    runs.push(course);
-    for (let k = 0; k < line.length - 1; k++) for (let step = 1; step <= 6; step++) {
-      const t = step / 6, a = mid(at(k - 1)), b = mid(at(k)), c = mid(at(k + 1)), d = mid(at(k + 2));
-      const bend = q => 0.5 * (2 * b[q] + (c[q] - a[q]) * t + (2 * a[q] - 5 * b[q] + 4 * c[q] - d[q]) * t * t + (3 * b[q] - a[q] - 3 * c[q] + d[q]) * t * t * t);
-      const next = [bend(0), bend(1)], dx = next[0] - last[0], dy = next[1] - last[1], len = Math.hypot(dx, dy) || 1;
-      const half = 6 + 3 * valueNoise(s / 14, 0.5, seed + 141);
-      course.push({ x: last[0] * CELL, y: last[1] * CELL });
-      for (let j = Math.max(0, Math.floor(Math.min(last[1], next[1]) - half)); j <= Math.min(H - 1, Math.max(last[1], next[1]) + half); j++)
-        for (let i = Math.max(0, Math.floor(Math.min(last[0], next[0]) - half)); i <= Math.min(W - 1, Math.max(last[0], next[0]) + half); i++) {
-          const u = clamp(((i - last[0]) * dx + (j - last[1]) * dy) / (len * len), 0, 1), d2 = Math.hypot(i - last[0] - dx * u, j - last[1] - dy * u);
-          if (d2 > half || !open(...tileOf(i, j))) continue;
-          const c2 = j * W + i;
-          water[c2] = 1;
-          if (d2 < across[c2]) { across[c2] = d2; along[c2] = s + u * len; stream[c2] = 1; }
-        }
-      s += len;
-      last = next;
-    }
-  }
-
-  // What can actually be seen: the water minus whatever higher ground stands in front of it
-  const seen = new Uint8Array(n);
-  for (let c = 0; c < n; c++) if (water[c]) seen[c] = surface(ground.tiers, ground.level, tx0 * T + (c % W + 0.5) * CELL, ty0 * T + (Math.floor(c / W) + 0.5) * CELL) ? 1 : 0;
-  return {
-    name, x: (it.x + tx0) * T, y: (it.z + ty0) * T, ox: tx0 * T, oy: ty0 * T, W, H, mask: water, water: seen, depth: bankDistance(water, W, H), stream, seed,
-    loops: bankLoops(water, W, H), runs, level: ground.level, tiers: ground.tiers,
-    falls: falls.map(f => ({ x: f.x - tx0 * T, lip: f.lip - ty0 * T, foot: f.foot - ty0 * T })),
-    stones: stones.map(p => [(p.x + 0.5 - tx0) * T, (p.y + 0.5 - ty0) * T])
-  };
-}
 
 // ---------- water, painted like the hills: flat shapes, broad strokes, the same grass edge round the bank ----------
-// Cells to the nearest non-water cell
-function bankDistance(water, W, H) {
-  const d = new Float32Array(W * H);
-  for (let c = 0; c < d.length; c++) d[c] = water[c] ? 99 : 0;
-  const relax = (c, o, cost) => { if (d[o] + cost < d[c]) d[c] = d[o] + cost; };
-  for (let j = 1; j < H - 1; j++) for (let i = 1; i < W - 1; i++) { const c = j * W + i; relax(c, c - 1, 1); relax(c, c - W, 1); relax(c, c - W - 1, 1.4); relax(c, c - W + 1, 1.4); }
-  for (let j = H - 2; j > 0; j--) for (let i = W - 2; i > 0; i--) { const c = j * W + i; relax(c, c + 1, 1); relax(c, c + W, 1); relax(c, c + W + 1, 1.4); relax(c, c + W - 1, 1.4); }
-  return d;
-}
-// The outline of the water, softened. Reversed, so the grass edge faces into the water and blades hang off the far bank
-function bankLoops(water, W, H) {
-  return outlines(water, W, H, 1).filter(l => l.length > 12).map(loop => {
-    let pts = loop.map(p => ({ x: p.x * CELL, y: p.y * CELL })).reverse();
-    for (let pass = 0; pass < 3; pass++) pts = pts.map((p, i) => {
-      let x = 0, y = 0;
-      for (let k = -3; k <= 3; k++) { const q = pts[(i + k + pts.length) % pts.length]; x += q.x / 7; y += q.y / 7; }
-      return { x, y };
-    });
-    return pts;
-  });
-}
-
-// A ripple: a flat, wavy lens with pointed ends, the shape light and shadow take on moving water
-function ripple(c, x, y, len, wid, color, seed) {
-  const r = n => hash(seed, n, 1300) - 0.5, half = len / 2;
-  c.fillStyle = color;
-  c.beginPath();
-  c.moveTo(x - half, y + r(1) * wid);
-  c.bezierCurveTo(x - half * 0.5, y - wid * (1.1 + r(2)), x, y + wid * r(3), x + half * 0.35, y - wid * (0.6 + r(4) * 0.6));
-  c.quadraticCurveTo(x + half * 0.7, y - wid * 0.6, x + half, y + r(5) * wid);
-  c.bezierCurveTo(x + half * 0.4, y + wid * (1 + r(6)), x, y + wid * r(7), x - half * 0.4, y + wid * (0.7 + r(8) * 0.6));
-  c.quadraticCurveTo(x - half * 0.8, y + wid * 0.5, x - half, y + r(1) * wid);
-  c.fill();
-}
-// A stepping stone in the same planes as the boulders
-function waterRock(c, x, y, r, id) {
-  stroke(c, x + 1, y + r * 0.55, 0.05, r * 2.1, r * 0.7, ink('q0'), id);
-  stroke(c, x, y, 0, r * 2, r * 1.2, ink('s1'), id + 1);
-  stroke(c, x - r * 0.2, y - r * 0.3, -0.15, r * 1.4, r * 0.65, ink('s2'), id + 2);
-  stroke(c, x - r * 0.35, y - r * 0.5, -0.15, r * 0.8, 2.5, ink('s3'), id + 3);
-}
-// Water going over a ledge: it covers the cliff face from lip to foot, and nothing else
-function paintFall(c, f, seed) {
-  const r = (i, n) => hash(i, n, seed + 170), tall = f.foot - f.lip;
-  const half = u => 12 + u * 4;
-  const sheet = [[-half(0), f.lip - 2], [half(0), f.lip - 2], [half(0.5) - 1, f.lip + tall / 2], [half(1), f.foot + 2], [-half(1), f.foot + 2], [-half(0.5) + 1, f.lip + tall / 2]].map(([x, y]) => ({ x: f.x + x, y }));
-  fillShapes(c, [sheet], ink('q1'));
-  clipped(c, [sheet], () => {
-    [['q0', 4, 4], ['q2', 7, 6], ['q3', 7, 4.5], ['paper', 5, 3]].forEach(([tone, count, wid], layer) => {
-      for (let i = 0; i < count; i++) {
-        const lane = ((i + r(i, layer)) / count - 0.5) * 2, u = 0.2 + r(i, layer + 5) * 0.65;
-        stroke(c, f.x + lane * half(u), f.lip + tall * u, 1.5708 - lane * 0.06, tall * (0.35 + r(i, layer + 9) * 0.5), wid, ink(tone), seed + layer * 20 + i);
-      }
-    });
-  });
-  // The bright roll over the lip, and foam where it lands
-  for (let i = 0; i < 3; i++) stroke(c, f.x + (i - 1) * 8, f.lip + r(i, 20) * 2, (i - 1) * 0.12, 12, 4, ink(i === 1 ? 'paper' : 'q3'), seed + 90 + i);
-  for (let i = 0; i < 12; i++) stroke(c, f.x + (r(i, 30) - 0.5) * 34, f.foot + 1 + r(i, 40) * 7, (r(i, 50) - 0.5) * 0.6, 7 + r(i, 60) * 8, 4, ink(i % 3 ? 'paper' : 'q3'), seed + 120 + i);
-}
-
-function paintWater(c, body) {
-  if (body.river) return paintRiver(c, body);
-  const { loops, mask: water, depth, stream, W, H, seed, stones, level, tiers } = body;
-  if (!loops.length && !body.falls.length) return;
-  const rnd = (a, b) => hash(a, b, seed + 160);
-  if (loops.length) {
-    fillShapes(c, loops, ink('q1'));
-    // Trade the smooth outline for brush strokes that follow the bank, so it breaks up into bristles
-    c.save();
-    c.globalCompositeOperation = 'destination-out';
-    c.lineWidth = 9;
-    c.beginPath();
-    for (const l of loops) trace(c, l);
-    c.stroke();
-    c.restore();
-    loops.forEach((loop, n) => {
-      let gone = 9;
-      for (let i = 0; i < loop.length; i++) {
-        const a = loop[i], b = loop[(i + 1) % loop.length];
-        gone += Math.hypot(b.x - a.x, b.y - a.y);
-        if (gone < 9) continue;
-        gone = 0;
-        const to = loop[(i + 5) % loop.length], from = loop[(i + loop.length - 5) % loop.length];
-        stroke(c, a.x, a.y, Math.atan2(to.y - from.y, to.x - from.x), 22 + rnd(i, n + 2) * 10, 10 + rnd(i, n + 3) * 3, ink('q1'), seed + i + n * 500);
-      }
-    });
-    const wet = (x, y) => x >= 0 && y >= 0 && x < W * CELL && y < H * CELL && water[Math.floor(y / CELL) * W + Math.floor(x / CELL)] && !stream[Math.floor(y / CELL) * W + Math.floor(x / CELL)];
-    // Light falls from the upper left: the far bank shades the water under it, the near side holds the sky
-    for (let j = 0, row = 0; j * CELL < H * CELL; j += 5, row++) for (let i = (row % 2) * 9, col = 0; i < W; i += 18, col++) {
-      const x = i * CELL + (rnd(col, row) - 0.5) * 16, y = j * CELL + (rnd(row, col) - 0.5) * 6, pick = rnd(col + 7, row + 3);
-      const len = 26 + rnd(col, row + 9) * 24, angle = (rnd(col + 1, row) - 0.5) * 0.12, id = seed + col * 37 + row;
-      if (!wet(x - len * 0.42, y) || !wet(x + len * 0.42, y) || !wet(x, y - 4) || !wet(x, y + 4)) continue;
-      const shade = !wet(x, y - 23) || !wet(x - 24, y - 12), sky = valueNoise(x / 34, y / 15, seed + 171);
-      if (shade) stroke(c, x, y, angle, len, 9 + pick * 3, ink('q0'), id);
-      else if (sky > 0.54) { stroke(c, x, y, angle, len * 0.9, 6 + pick * 4, ink('q2'), id); if (pick > 0.8) stroke(c, x - 4, y - 2, angle, len * 0.35, 2.5, ink('q3'), id + 1); }
-      else if (sky < 0.3 && pick < 0.4) stroke(c, x, y, angle, len * 0.8, 5, ink('q0'), id);
-    }
-    for (const [x, y] of stones) [[-9, 3], [2, -4], [11, 6]].forEach(([dx, dy], n) => waterRock(c, x + dx, y + dy, 6, seed + n * 11));
-    // Lily pads on still water
-    for (let j = 8, row = 0; j < H - 8; j += 9, row++) for (let i = 8, col = 0; i < W - 8; i += 9, col++) {
-      const k = j * W + i, r = hash(col, row, seed + 163), x = i * CELL, y = j * CELL;
-      if (!water[k] || stream[k]) continue;
-      if (depth[k] > 4 && depth[k] < 12 && r < 0.07) {
-        stroke(c, x, y, -0.1, 12, 7, ink('g1'), seed + row);
-        stroke(c, x - 2, y - 1.5, -0.1, 8, 3.5, ink('g3'), seed + row + 1);
-        if (r < 0.02) stroke(c, x - 1, y - 3, -0.3, 5, 4, ink('bloom'), seed + 3);
-      }
-    }
-    // Trim to this level: nothing hangs past its ledge or paints over higher ground
-    const polygon = pts => { c.beginPath(); trace(c, pts.map(p => ({ x: p.x - body.ox, y: p.y - body.oy }))); c.fill(); };
-    c.save();
-    c.fillStyle = '#000';
-    if (level) {
-      c.globalCompositeOperation = 'destination-in';
-      c.beginPath();
-      for (const s of tiers[level] || []) trace(c, s.top.map(p => ({ x: p.x - body.ox, y: p.y - body.oy })));
-      c.fill('evenodd');
-    }
-    c.globalCompositeOperation = 'destination-out';
-    for (let k = level + 1; k < tiers.length; k++) for (const s of tiers[k]) {
-      polygon(s.base);
-      polygon(s.top);
-      s.base.forEach((a, i) => { const j = (i + 1) % s.base.length; polygon([a, s.base[j], s.top[j], s.top[i]]); });
-    }
-    c.restore();
-  }
-  body.falls.forEach((f, n) => paintFall(c, f, seed + n * 300));
-}
 
 // ---------- rivers: one unbroken current from the spring to the foot, curving on the flat and pouring over ledges ----------
-// points every few px with their direction, width, and whether they are on a cliff face
-function riverShape(line, seed) {
-  const pts = [];
-  for (let k = 0; k < line.length - 1; k++) {
-    const at = i => line[clamp(i, 0, line.length - 1)], a = at(k - 1), b = at(k), c = at(k + 1), d = at(k + 2);
-    const falling = !!c.fall, steps = Math.max(1, Math.ceil(Math.hypot(c.x - b.x, c.y - b.y) / 4));
-    for (let n = 0; n < steps; n++) {
-      const t = n / steps;
-      const bend = q => 0.5 * (2 * b[q] + (c[q] - a[q]) * t + (2 * a[q] - 5 * b[q] + 4 * c[q] - d[q]) * t * t + (3 * b[q] - a[q] - 3 * c[q] + d[q]) * t * t * t);
-      pts.push(falling ? { x: b.x + (c.x - b.x) * t, y: b.y + (c.y - b.y) * t, fall: true } : { x: bend('x'), y: bend('y'), fall: false });
-    }
-  }
-  pts.push({ ...line[line.length - 1], fall: false });
-  let s = 0;
-  pts.forEach((p, i) => { if (i) s += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y); p.s = s; });
-  const lips = [], feet = [];
-  pts.forEach((p, i) => { if (p.fall && !(pts[i - 1] && pts[i - 1].fall)) lips.push(p.s); if (!p.fall && pts[i - 1] && pts[i - 1].fall) feet.push(p.s); });
-  // The course swings from side to side, and straightens as it nears a ledge
-  const swing = pts.map(p => {
-    const calm = p.fall ? 0 : clamp(Math.min(...lips.concat(feet).map(e => Math.abs(p.s - e)), p.s, s - p.s, 999) / 44, 0, 1);
-    return calm * (Math.sin(p.s / 27 + seed) * 8 + (valueNoise(p.s / 40, 0.5, seed + 180) - 0.5) * 14);
-  });
-  pts.forEach((p, i) => {
-    const a = pts[Math.max(0, i - 2)], b = pts[Math.min(pts.length - 1, i + 2)], len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-    p.nx = -(b.y - a.y) / len; p.ny = (b.x - a.x) / len;
-    let half = 8 + 7 * valueNoise(p.s / 34, 1.5, seed + 181);
-    for (const e of lips) if (p.s < e) half += 5 * Math.exp(-(e - p.s) / 16);      // gathers before it goes over
-    for (const e of feet) if (p.s >= e) half += 13 * Math.exp(-(p.s - e) / 20);    // and spreads into a plunge pool
-    if (p.fall) half = 13 + 4 * valueNoise(p.s / 14, 2.5, seed);
-    p.half = half;
-  });
-  for (let pass = 0; pass < 3; pass++) pts.map((p, i) => (pts[Math.max(0, i - 1)].half + p.half * 2 + pts[Math.min(pts.length - 1, i + 1)].half) / 4).forEach((h, i) => { pts[i].half = h; });
-  pts.forEach((p, i) => { p.x += p.nx * swing[i]; p.y += p.ny * swing[i]; });
-  return pts;
-}
-// The place lane of the way across (-1 to 1), a distance s along the river
-function riverAt(pts, s, lane) {
-  let lo = 0, hi = pts.length - 1;
-  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (pts[m].s < s) lo = m; else hi = m; }
-  const a = pts[lo], b = pts[hi], t = clamp((s - a.s) / (b.s - a.s || 1), 0, 1), mix = k => a[k] + (b[k] - a[k]) * t;
-  return { x: mix('x') + mix('nx') * mix('half') * lane, y: mix('y') + mix('ny') * mix('half') * lane, fall: a.fall };
-}
-
-function makeRiver(it, line, stones, seed, [source, pool] = []) {
-  if (line.length < 2) return null;
-  const pts = riverShape(line, seed);
-  // It begins and ends just inside the still water, not across the middle of it
-  const inside = (set, p) => set && set.has(Math.floor(p.x / T) + ',' + Math.floor(p.y / T));
-  while (pts.length > 12 && !pts[0].fall && inside(source, pts[9])) pts.shift();
-  while (pts.length > 12 && !pts[pts.length - 1].fall && inside(pool, pts[pts.length - 10])) pts.pop();
-  const s0 = pts[0].s;
-  for (const p of pts) p.s -= s0;
-  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
-  const x0 = Math.min(...xs) - 40, y0 = Math.min(...ys) - 40, W = Math.ceil((Math.max(...xs) + 40 - x0) / CELL), H = Math.ceil((Math.max(...ys) + 40 - y0) / CELL);
-  for (const p of pts) { p.x -= x0; p.y -= y0; }
-  return {
-    river: true, pts, seed, x: it.x * T + x0, y: it.z * T + y0, W, H, water: [],
-    stones: stones.map(p => [(p.x + 0.5) * T - x0, (p.y + 0.5) * T - y0])
-  };
-}
-
-function paintRiver(c, body) {
-  const { pts, seed } = body, total = pts[pts.length - 1].s, r = (a, b) => hash(a, b, seed + 182);
-  const ease = d => clamp(Math.min(d, total - d) / 36, 0, 1);
-  const angleAt = (at, lane) => { const a = riverAt(pts, at - 6, lane), b = riverAt(pts, at + 6, lane); return Math.atan2(b.y - a.y, b.x - a.x); };
-  // Solid underpainting, narrower than the river so the bristles make its sides
-  const side = lane => pts.map(p => ({ x: p.x + p.nx * p.half * lane, y: p.y + p.ny * p.half * lane }));
-  fillShapes(c, [side(-0.6).concat(side(0.6).reverse())], ink('q1'));
-  // Each pass is a few long pulls laid along the current
-  const pass = (tone, lane, every, len, wid, chance, salt) => {
-    for (let at = salt % 9, i = 0; at < total; at += every, i++) {
-      if (r(i, salt) > chance) continue;
-      const l = lane + (r(i, salt + 1) - 0.5) * 0.22, p = riverAt(pts, at, l), long = len * (0.75 + r(i, salt + 2) * 0.5);
-      if (p.fall || riverAt(pts, at + long * 0.4, l).fall || riverAt(pts, at - long * 0.4, l).fall) continue;
-      const k = ease(at);
-      if (k > 0.15) stroke(c, p.x, p.y, angleAt(at, l), long, wid * (0.5 + 0.5 * k), ink(tone), seed + salt * 101 + i);
-    }
-  };
-  pass('q1', -0.58, 9, 23, 10, 1, 10);
-  pass('q1', 0.58, 9, 23, 10, 1, 20);
-  pass('q1', 0, 12, 26, 12, 1, 30);
-  pass('q0', -0.55, 16, 25, 6, 0.85, 40);
-  pass('q2', 0.3, 18, 24, 6, 0.85, 50);
-  pass('q0', 0.12, 34, 18, 3.5, 0.7, 60);
-  pass('q3', 0.45, 32, 13, 3, 0.7, 70);
-
-  const falls = [];
-  pts.forEach((p, i) => { if (p.fall && !(pts[i - 1] && pts[i - 1].fall)) falls.push([i, i]); if (p.fall) falls[falls.length - 1][1] = i; });
-  falls.forEach(([i, j], n) => {
-    const a = pts[i], b = pts[Math.min(pts.length - 1, j + 1)], tall = b.y - a.y, id = seed + n * 90;
-    // A curtain of pulls: each leaves the lip, spreads as it drops, and runs dry at its own height
-    const pour = (tone, lane, from, to, wid, k) => {
-      const at = u => ({ x: a.x + lane * (a.half * 0.8 + (b.half - a.half * 0.8) * u * u), y: a.y - 4 + (tall + 6) * u });
-      const mid = at((from + to) / 2);
-      for (const [u, v] of [[from, (from + to) / 2], [(from + to) / 2, to]]) {
-        const p = at(u), q = at(v);
-        stroke(c, (p.x + q.x) / 2, (p.y + q.y) / 2, Math.atan2(q.y - p.y, q.x - p.x), Math.hypot(q.x - p.x, q.y - p.y) * 1.25, wid, ink(tone), id + k + Math.round(mid.y));
-      }
-    };
-    for (let k = 0; k < 7; k++) pour('q1', (k / 6 - 0.5) * 1.8, r(k, 78 + n) * 0.12, 0.88 + r(k, 79 + n) * 0.2, 8, k);
-    [['q0', [-0.75, 0.45], 5], ['q2', [-0.45, -0.05, 0.35, 0.75], 6.5], ['q3', [-0.3, 0.15, 0.6], 4.5], ['paper', [-0.55, 0.02, 0.3], 3.5]].forEach(([tone, lanes, wid], layer) => {
-      lanes.forEach((lane, k) => {
-        const from = r(k + n * 20, layer + 80) * 0.3, to = Math.min(1, from + 0.5 + r(k + n * 20, layer + 90) * 0.5);
-        pour(tone, lane + (r(k, layer + 85 + n) - 0.5) * 0.18, from, to, wid, layer * 20 + k);
-      });
-    });
-    // Water rolling over the lip
-    for (let k = 0; k < 3; k++) stroke(c, a.x + (k - 1) * a.half * 0.6, a.y - 3 + r(k, 95), (k - 1) * 0.22, a.half * 0.85, 4, ink(k === 1 ? 'paper' : 'q3'), id + 60 + k);
-    // Foam churns in curled dabs where it lands, heaped in the middle
-    for (let k = 0; k < 40; k++) {
-      const u = r(k, 20 + n) * 2 - 1, lift = (1 - u * u) * (r(k, 22 + n) * 10 - 3);
-      stroke(c, b.x + u * (b.half + 4), b.y + 3 - lift + r(k, 23) * 4, u * 1.1 + (r(k, 24 + n) - 0.5) * 0.5, 6 + r(k, 25) * 5, 4 + r(k, 26) * 3, ink(k < 12 ? 'q2' : k < 24 ? 'q3' : 'paper'), id + 70 + k);
-    }
-  });
-  for (const [x, y] of body.stones) [[-10, 3], [1, -4], [11, 5]].forEach(([dx, dy], n) => waterRock(c, x + dx, y + dy, 6, seed + n * 11));
-}
-
-// The moving current: brush marks carried downstream, stretching and whitening as they fall
-function riverMovers(body) {
-  const { pts, seed, x, y } = body, total = pts[pts.length - 1].s;
-  // Time taken to reach each point, so water quickens on a fall
-  let time = 0;
-  const clock = pts.map((p, i) => (time += i ? (p.s - pts[i - 1].s) / (p.fall ? 120 : 34) : 0));
-  const where = tau => {
-    let lo = 0, hi = clock.length - 1;
-    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (clock[m] < tau) lo = m; else hi = m; }
-    return pts[lo].s + (pts[hi].s - pts[lo].s) * clamp((tau - clock[lo]) / (clock[hi] - clock[lo] || 1), 0, 1);
-  };
-  const movers = [], add = (tone, move) => movers.push({ img: scene.add.image(x, y, mark(tone)).setDepth(5001).setAlpha(0), move });
-  const count = Math.ceil(total / 13);
-  for (let k = 0; k < count; k++) {
-    const r = m => hash(k, m, seed + 183), lane = (r(1) - 0.5) * 1.4, long = 14 + r(3) * 14, wide = 2.6 + r(6) * 2;
-    const flat = mark(r(4) < 0.3 ? 'q0' : r(4) < 0.78 ? 'q2' : 'q3'), white = mark(r(5) < 0.55 ? 'paper' : 'q3');
-    add(r(4) < 0.3 ? 'q0' : 'q2', (img, t) => {
-      const at = where((t + (k + r(2)) / count * time) % time), p = riverAt(pts, at, lane);
-      const a = riverAt(pts, at - 6, lane), b = riverAt(pts, at + 6, lane);
-      img.setTexture(p.fall ? white : flat).setPosition(x + p.x, y + p.y).setRotation(Math.atan2(b.y - a.y, b.x - a.x))
-        .setScale((p.fall ? long * 1.4 : long) / 40 / 2, wide / 8 / 2).setAlpha(clamp(Math.min(at, total - at) / 36, 0, 1));
-    });
-  }
-  // Foam heaving at the foot of every fall
-  pts.forEach((p, i) => {
-    if (!(pts[i - 1] && pts[i - 1].fall && !p.fall)) return;
-    for (let k = 0; k < 9; k++) {
-      const r = m => hash(k, i + m, seed + 184), u0 = r(1) * 2 - 1;
-      add(k % 3 ? 'paper' : 'q3', (img, t) => {
-        const u = (t * 1.1 + r(2)) % 1;
-        img.setPosition(x + p.x + u0 * (p.half + 4) * (1 + u * 0.25), y + p.y + 5 - Math.sin(u * Math.PI) * 8 * (1 - u0 * u0 * 0.6))
-          .setRotation(u0 * 0.7).setScale((7 + u * 7) / 80, (4 + u * 2) / 16).setAlpha(Math.sin(Math.PI * u));
-      });
-    }
-  });
-  return movers;
-}
 
 // One brush mark per colour, painted once, then moved and faded to make the water live
 function mark(tone) {
@@ -2366,114 +1790,11 @@ function mark(tone) {
   return name;
 }
 
-function ribbon(tone) {
-  const name = 'ribbon-' + tone + (world.tinted ? 'c' : 'n');
-  if (!scene.textures.exists(name)) {
-    const tex = scene.textures.createCanvas(name, 176, 32), c = tex.context;
-    c.scale(2, 2);
-    ripple(c, 44, 8, 80, 4, ink(tone), 7);
-    tex.refresh();
-  }
-  return name;
-}
-
-// Each mover is one stroke with a rule for where it is at time t
-function makeMovers(body) {
-  if (body.river) return riverMovers(body);
-  const { x, y, W, water, depth, runs, loops, seed, falls } = body, movers = [];
-  const add = (tone, len, wid, move) => {
-    const img = scene.add.image(x, y, mark(tone)).setScale(len / 80, wid / 16).setDepth(5001).setAlpha(0);
-    movers.push({ img, move });
-  };
-  const pulse = u => Math.sin(Math.PI * u);
-  const seen = (px, py) => water[Math.floor(py / CELL) * W + Math.floor(px / CELL)];
-  runs.forEach((run, n) => {
-    for (let k = 0; k < Math.ceil(run.length / 8); k++) {
-      const r = m => hash(k + n * 50, m, seed + 164), lane = (r(1) - 0.5) * 12;
-      add(k % 2 ? 'q3' : 'q2', 12 + r(2) * 10, 3, (img, t) => {
-        const u = (t * 0.25 + k / Math.ceil(run.length / 8) + r(4) * 0.1) % 1, at = u * (run.length - 1), j = Math.floor(at), a = run[j], b = run[Math.min(j + 1, run.length - 1)];
-        const px = a.x + (b.x - a.x) * (at - j) + lane, py = a.y + (b.y - a.y) * (at - j);
-        img.setPosition(x + px, y + py).setRotation(Math.atan2(b.y - a.y, b.x - a.x)).setAlpha(seen(px, py) ? pulse(u) : 0);
-      });
-    }
-  });
-  falls.forEach((f, n) => {
-    const tall = f.foot - f.lip, r = (k, m) => hash(k + n * 50, m, seed + 165);
-    for (let k = 0; k < 8; k++) add(k % 3 ? 'paper' : 'q3', Math.min(tall * 0.45, 16), 3.5, (img, t) => {
-      const u = (t * (1.4 + r(k, 1) * 0.6) + k / 8) % 1;
-      img.setPosition(x + f.x + (r(k, 2) - 0.5) * 20, y + f.lip + 4 + u * (tall - 8)).setRotation(1.5708).setAlpha(pulse(u));
-    });
-    for (let k = 0; k < 8; k++) add(k % 3 ? 'paper' : 'q3', 7 + r(k, 3) * 7, 4, (img, t) => {
-      const u = (t * 1.3 + r(k, 4)) % 1;
-      img.setPosition(x + f.x + (r(k, 5) - 0.5) * 34, y + f.foot + r(k, 6) * 7 - 2 + u * 3).setRotation((r(k, 7) - 0.5) * 0.5).setAlpha(pulse(u));
-    });
-  });
-  // Still water: slow glimmers, each picking a new spot once it has faded away
-  const spots = [];
-  for (let c = 0; c < water.length; c++) if (water[c] && !body.stream[c] && depth[c] > 8) spots.push(c);
-  for (let k = 0; k < Math.min(22, Math.ceil(spots.length / 120)); k++) {
-    // every third one is a small bright glint, the others are drifting ribbons of sky light
-    const glint = !(k % 3), img = scene.add.image(x, y, mark(glint ? 'paper' : 'q3')).setDepth(5001).setAlpha(0);
-    img.setScale((glint ? 6 + hash(k, 1, seed) * 4 : 14 + hash(k, 1, seed) * 10) / 80, glint ? 0.2 : 0.25);
-    movers.push({ img, move: (m, t) => {
-      const clock = t / (glint ? 1.6 : 3.5) + hash(k, 2, seed), turn = Math.floor(clock), u = clock - turn, c = spots[Math.floor(hash(k, turn, seed + 166) * spots.length)];
-      m.setPosition(x + (c % W) * CELL + u * (glint ? 1 : 5) - 2, y + Math.floor(c / W) * CELL).setAlpha(pulse(u));
-    } });
-  }
-  return movers;
-}
-
-// Trees and houses behind the water show as broken dark strokes below them
-function makeReflections(body) {
-  const list = [];
-  for (const o of groves.values()) {
-    if (o.kind !== 'tree' && o.kind !== 'house') continue;
-    for (let k = 0; k < 11; k++) { // a crown reaches three tiles below its trunk in the water
-      const wx = o.x, wy = o.y + 8 + k * 9, i = Math.round((wx - body.x) / CELL), j = Math.round((wy - body.y) / CELL);
-      if (i < 0 || j < 0 || i >= body.W || j >= body.H || !body.water[j * body.W + i] || body.depth[j * body.W + i] < 3) continue;
-      const img = scene.add.image(wx, wy, mark('q0')).setScale((28 - k * 1.6 + (k % 2) * 8) / 80, 0.34).setDepth(5000.5).setAlpha(0.9 - k * 0.07);
-      list.push({ img, move: (m, t) => m.setPosition(wx + Math.sin(t * 2 + k * 1.3) * (k < 2 ? 1 : 3), wy) });
-    }
-  }
-  return list;
-}
-
-const built = new Map(); // item id -> { key, body }
-function waterLayer(wanted, fast, look, used) {
-  const keep = new Set();
-  bodies = [];
-  for (const [id, key, make] of wanted) {
-    let entry = built.get(id);
-    if (!entry || entry.key !== look + key) {
-      if (entry) scrap(entry);
-      const body = make();
-      entry = { key: look + key, body };
-      if (body) Object.assign(body, { movers: makeMovers(body), mirrors: [] });
-      built.set(id, entry);
-    }
-    keep.add(id);
-    const body = entry.body;
-    if (!body) continue;
-    bodies.push(body);
-    used.add('water:' + id);
-    piece('water:' + id, entry.key, body.W * CELL, body.H * CELL, body.x, body.y, 5e3, fast, c => paintWater(c, body));
-  }
-  for (const [id, entry] of built) if (!keep.has(id)) { scrap(entry); built.delete(id); }
-  reflectStale = true;
-}
-function scrap({ body }) {
-  if (body) for (const m of body.movers.concat(body.mirrors)) m.img.destroy();
-}
 
 function flow(dt) {
   waterClock += dt;
   flowWater(waterClock);
-  if (reflectStale) for (const b of bodies) {
-    for (const m of b.mirrors) m.img.destroy();
-    b.mirrors = makeReflections(b);
-  }
   reflectStale = false;
-  for (const b of bodies) for (const m of b.movers.concat(b.mirrors)) m.move(m.img, waterClock);
 }
 
 // ---------- ponds: a smooth reflective sheet of colour, with mud and stones painted round and under it ----------
@@ -2505,21 +1826,6 @@ function pondShape(it, tiles) {
     return { x: w / 2 + Math.cos(a) * w * 0.43 * k, y: h / 2 + Math.sin(a) * h * 0.41 * k };
   };
   return { seed, w, h, reach, inside };
-}
-
-function pondStone(c, s, shadow) {
-  const { x, y, r, seed } = s;
-  const pts = Array.from({ length: 9 }, (_, i) => {
-    const a = i / 9 * Math.PI * 2, wob = 0.82 + hash(seed, i, 4) * 0.34, v = Math.sin(a);
-    return { x: x + Math.cos(a) * r * 1.15 * wob, y: y + v * r * wob * (v > 0 ? 0.6 : 0.9) };
-  });
-  if (shadow) fillShapes(c, [pts], ink(shadow), r * 0.28, r * 0.22);
-  fillShapes(c, [pts], ink('s1'));
-  clipped(c, [pts], () => {
-    stroke(c, x - r * 0.25, y - r * 0.35, -0.2, r * 1.9, r * 0.9, ink('s2'), seed);
-    stroke(c, x + r * 0.5, y + r * 0.3, 0.5, r * 1.5, r * 0.7, ink('s0'), seed + 1);
-    stroke(c, x - r * 0.4, y - r * 0.55, -0.25, r * 1.1, Math.max(2, r * 0.3), ink('s3'), seed + 2);
-  });
 }
 
 // ---------- one water system: every pond spills streams that find their own way down and cut through the ledges ----------
@@ -3189,43 +2495,15 @@ function drawGround() {
   const bare = new Set();
   for (const o of shown()) if (o.type === 'path' || o.type === 'field' || o.type === 'boulder')
     for (let z = o.z; z < o.z + (o.d || 1); z++) for (let x = o.x; x < o.x + (o.w || 1); x++) bare.add(x + ',' + z);
-  const wet = new Set(), wanted = [];
-  // One body of water for each level it touches, so every one can be trimmed to its own ledge
-  const water = (name, it, tiers, level, lakes, lines, falls, stones, seed) => {
-    const open = (x, y) => !bare.has((it.x + x) + ',' + (it.z + y));
-    const key = JSON.stringify([it.x, it.z, it.w, it.d, seed, level, lakes.map(l => [...l]), lines, falls, stones, [...bare], it.cfg && shapeCfg(it.cfg)]);
-    wanted.push([name, key, () => makeBody(name, it, lakes, lines, falls, stones, seed, open, { tiers, level })]);
-  };
-  const soak = (it, tiles) => { for (const k of tiles) { const [x, y] = k.split(',').map(Number); if (!bare.has((it.x + x) + ',' + (it.z + y))) wet.add((it.x + x) + ',' + (it.z + y)); } };
-  const hills = shown().filter(i => i.type === 'gen');
-  for (const r of hills) {
-    const plan = waterPlan(r), { extra } = generated(r), tiers = terraces(r), by = new Map();
-    const at = level => by.get(level) || by.set(level, { lakes: [], lines: [], falls: [], stones: [] }).get(level);
-    soak(r, plan.tiles);
-    for (const lake of plan.lakes) if (lake.size) { const [x, y] = [...lake][0].split(',').map(Number); at(extra[y * r.w + x]).lakes.push(lake); }
-    plan.streams.forEach((path, n) => {
-      const { line } = courses(path, r), source = plan.lakes[n * 2], pool = plan.lakes[n * 2 + 1];
-      if (pool && pool.size) {
-        const tiles = [...pool].map(k => k.split(',').map(Number)), mean = i => (tiles.reduce((a, t) => a + t[i], 0) / tiles.length + 0.5) * T;
-        const end = line[line.length - 1], to = { x: mean(0), y: Math.max(mean(1), end.y + 28) };
-        line.push({ x: end.x + (to.x - end.x) * 0.45, y: end.y + (to.y - end.y) * 0.6 }, to);
-      }
-      const stones = plan.stones.filter(p => !bare.has((r.x + p.x) + ',' + (r.z + p.y)));
-      const key = JSON.stringify([r.x, r.z, line, stones, [...(source || [])], [...(pool || [])]]);
-      wanted.push([r.id + ':river' + n, key, () => makeRiver(r, line, stones, r.cfg.seed + n, [source, pool])]);
-    });
-    for (const [level, b] of by) water(r.id + ':' + level, r, tiers, level, b.lakes, b.lines, b.falls, b.stones, r.cfg.seed);
-  }
   const pools = [];
   for (const r of [...shown().filter(i => i.type === 'pond'), ...hillPonds(at, bare)]) {
     const tiles = pondTiles(r, at, bare);
     pools.push({ it: r, tiles, shape: pondShape(r, tiles), key: JSON.stringify([r.x, r.z, r.w, r.d, r.id, tiles]) });
   }
   const flowing = planWater(pools, at, bare, look);
-  for (const k of flowing.wet) wet.add(k);
   waterSystem(pools, flowing, at, fast, used);
-  waterTiles = wet;
-  waterLayer(wanted, fast, look, used);
+  waterTiles = flowing.wet;
+  deepTiles = new Set(pools.flatMap(({ it, tiles }) => tiles.map(p => (it.x + p.x) + ',' + (it.z + p.y))));
   settle(at);
   for (const [slot, p] of pieces) if (!used.has(slot)) { pieces.delete(slot); drop(p.img); }
   drawTrees(fast, at);
@@ -3487,6 +2765,9 @@ function canStand(x, z) {
   }
   const ax = Math.round(player.x), az = Math.round(player.z), bx = Math.round(x), bz = Math.round(z);
   // Changing terrace is only allowed up or down a staircase
+  // Someone already in a pond (spawned, or one was put on her) may still wade out
+  const deep = (x, z) => deepTiles.has(x + ',' + z) && !isPath(x, z);
+  if (deep(bx, bz) && !deep(ax, az)) return false;
   return level(ax, az) === level(bx, bz) || (ax === bx && isPath(ax, az) && isPath(bx, bz));
 }
 
