@@ -92,7 +92,7 @@ export function drawGround() {
     pools.push({ it: r, tiles, shape: pondShape(r, tiles), key: JSON.stringify([r.x, r.z, r.w, r.d, r.id, tiles]) });
   }
   const flowing = planWater(pools, at, bare, look);
-  waterSystem(pools, flowing, at, fast, used);
+  waterSystem(pools, flowing, at, fast, used, look);
   app.waterTiles = flowing.wet;
   app.deepTiles = new Set(pools.flatMap(({ it, tiles }) => tiles.map(p => (it.x + p.x) + ',' + (it.z + p.y))));
   settle(at);

@@ -59,4 +59,13 @@ walk.run("world.items.push({ id: 2, type: 'path', x: 5, z: 5 })");
 assert.strictEqual(walk.run('canStand(5, 5)'), true);
 walk.run('world.items.pop(); player = { x: 5, z: 5 }');
 assert.strictEqual(walk.run('canStand(6, 5)'), true);
+// Water chunks are reused only when they would paint the same
+const keys = load().run(`(() => {
+  const make = () => ({ chunk: { cx: 0, cy: 1 }, grid: { d: new Float32Array(4), f: new Float32Array(4), u: new Float32Array(4), v: new Float32Array(4) }, silt: [], sunk: [], dry: [], tufts: [] });
+  const a = make(), b = make(), c = make(), d = make();
+  c.grid.d[3] = 1; d.dry.push({ x: 1 });
+  return [a, b, c, d].map(p => chunkKey('look', p));
+})()`);
+assert.strictEqual(keys[0], keys[1]);
+assert.strictEqual(new Set(keys).size, 3);
 console.log('all tests passed');
