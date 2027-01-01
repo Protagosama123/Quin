@@ -13,64 +13,28 @@ export const MARGIN = 56, pieces = new Map(); // slot -> { key, img }
 app.paintCount = 0;
 export const pending = new Map(); // slot -> a big piece still being painted, a slice per frame
 export const SPREAD_PX = 1e6; // repaints larger than this are spread over frames
-// Temporary speed test: where does a full repaint spend its time?
-const PROF = { ms: null as any, cpu: false };
 // A picture's canvas covers `box` (piece coordinates): the whole piece plus margin, a given rectangle, or 'painted' for just what gets drawn
 export function piece(slot, key, w, h, x, y, depth, fast, paint, box: any = null) {
   const old = pieces.get(slot), job = pending.get(slot);
   if (old && old.key === key && (fast || !old.fast)) { cancel(slot); old.img.setPosition(x + old.dx, y + old.dy).setDepth(depth); return; }
   if (job && job.key === key && !fast) { Object.assign(job, { x, y, depth }); return; }
   cancel(slot);
-  const began = PROF.ms && performance.now();
   const full = w + MARGIN * 2, tall = h + MARGIN * 2, res = Math.min(fast ? 0.7 : 1.5, (fast ? 1600 : 4000) / Math.max(full, tall));
   if (box === 'painted') box = paintedArea(w, h, paint);
   box = evenBox(box || { x0: -MARGIN, y0: -MARGIN, x1: w + MARGIN, y1: h + MARGIN });
   const name = 'piece' + app.paintCount++;
   const wide = Math.ceil((box.x1 - box.x0) * res), high = Math.ceil((box.y1 - box.y0) * res);
-  const tex: any = PROF.cpu ? cpuCanvas(wide, high) : app.scene.textures.createCanvas(name, wide, high), c = tex.context;
+  // Ground is painted on the CPU: it traces thousands of small strokes faster than a modest graphics chip does.
+  // The canvas is our own, and Phaser gets it once painted
+  const canvas = Object.assign(document.createElement('canvas'), { width: wide, height: high }), c = canvas.getContext('2d', { willReadFrequently: true });
   c.scale(res, res);
   c.translate(-box.x0, -box.y0);
-  const next = { slot, key, name, tex, x, y, depth, fast, res, left: box.x0 + MARGIN, top: box.y0 + MARGIN, step: null };
+  const next = { slot, key, name, canvas, x, y, depth, fast, res, left: box.x0 + MARGIN, top: box.y0 + MARGIN, step: null };
   // Only a repaint can wait: the old picture stays up meanwhile. A first paint or a drag preview is needed now
   // Land blocks are small, but there are many of them, so they wait their turn too
-  if (old && !fast && (tex.width * tex.height > SPREAD_PX || String(slot).startsWith('land:'))) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
+  if (old && !fast && (wide * high > SPREAD_PX || String(slot).startsWith('land:'))) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
   paint(c);
   show(next);
-  if (!PROF.ms) return;
-  waitForCard();
-  const kind = typeof slot === 'string' ? slot.split(':')[0] : shown().find(i => i.id === slot)?.type || 'pond';
-  PROF.ms[kind] = (PROF.ms[kind] || 0) + performance.now() - began;
-}
-function waitForCard() {
-  const gl = (app.scene.game.renderer as any).gl;
-  if (gl) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
-}
-// A canvas that is told to stay off the graphics card
-function cpuCanvas(width, height) {
-  const canvas = Object.assign(document.createElement('canvas'), { width, height });
-  return { canvas, context: canvas.getContext('2d', { willReadFrequently: true }), width, height, own: true };
-}
-// Throw every ground picture away, paint again and say how long each part took
-export function paintTimer() {
-  const buttons = [...document.querySelectorAll<any>('#painttimer button')];
-  for (const b of buttons) b.onclick = () => {
-    b.blur();
-    for (const p of pieces.values()) drop(p.img);
-    pieces.clear();
-    for (const slot of [...pending.keys()]) cancel(slot);
-    paintedFrom = '';
-    PROF.ms = {};
-    PROF.cpu = !!b.dataset.cpu;
-    const start = performance.now();
-    drawGround();
-    waitForCard();
-    const total = performance.now() - start, parts = Object.entries(PROF.ms as Record<string, number>).sort((a, z) => z[1] - a[1]);
-    const rest = total - parts.reduce((sum, [, ms]) => sum + ms, 0);
-    PROF.ms = null;
-    PROF.cpu = false;
-    document.getElementById('paintms').textContent = b.textContent + ': ' + Math.round(total) + ' ms. ' +
-      [...parts, ['other', rest] as [string, number]].map(([k, ms]) => k + ' ' + Math.round(ms)).join(', ');
-  };
 }
 // The box around every painted pixel, on a grid of `step`; a blank picture gives the smallest box
 export function paintedBox(data, w, h, step = 3) {
@@ -104,10 +68,9 @@ function paintedArea(w, h, paint) {
 export function evenBox({ x0, y0, x1, y1 }) {
   return { x0: 2 * Math.floor(x0 / 2), y0: 2 * Math.floor(y0 / 2), x1: 2 * Math.ceil(x1 / 2), y1: 2 * Math.ceil(y1 / 2) };
 }
-export function show({ slot, key, name, tex, x, y, depth, fast, res, left = 0, top = 0 }) {
+export function show({ slot, key, name, canvas, x, y, depth, fast, res, left = 0, top = 0 }) {
   const old = pieces.get(slot);
-  if (tex.own) app.scene.textures.addImage(name, tex.canvas);
-  else tex.refresh();
+  app.scene.textures.addImage(name, canvas); // uploads it to the card
   const dx = left - MARGIN, dy = top - MARGIN, img = app.scene.add.image(x + dx, y + dy, name).setOrigin(0).setScale(1 / res).setDepth(depth);
   pieces.set(slot, { key, img, fast, dx, dy });
   if (!old) return;
@@ -120,7 +83,6 @@ export function cancel(slot) {
   const job = pending.get(slot);
   if (!job) return;
   pending.delete(slot);
-  if (!job.tex.own) app.scene.textures.remove(job.name);
 }
 // Called every frame: carry on with one unfinished piece
 export function finishPieces() {

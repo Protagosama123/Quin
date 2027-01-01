@@ -1,6 +1,6 @@
 import { app } from './state';
 import { PALETTE } from './paint';
-import { makePaper, fit, drawThings, aim, finishPieces, paintTimer } from './pieces';
+import { makePaper, fit, drawThings, aim, finishPieces } from './pieces';
 import { HERO, walk, animateHero } from './play';
 import { wireCanvas } from './input';
 import { say, HELP } from './world';
@@ -25,7 +25,6 @@ export class Village extends Phaser.Scene {
     say(HELP);
     refresh();
     skyPanel();
-    paintTimer();
   }
   update(t, delta) {
     // The paper fills the view but its grain stays put on the world
