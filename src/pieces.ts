@@ -13,11 +13,14 @@ export const MARGIN = 56, pieces = new Map(); // slot -> { key, img }
 app.paintCount = 0;
 export const pending = new Map(); // slot -> a big piece still being painted, a slice per frame
 export const SPREAD_PX = 1e6; // repaints larger than this are spread over frames
+// Temporary speed test: where does a full repaint spend its time?
+const PROF = { ms: null as any, trim: true };
 export function piece(slot, key, w, h, x, y, depth, fast, paint, trim = false) {
   const old = pieces.get(slot), job = pending.get(slot);
   if (old && old.key === key && (fast || !old.fast)) { cancel(slot); old.img.setPosition(x + old.dx, y + old.dy).setDepth(depth); return; }
   if (job && job.key === key && !fast) { Object.assign(job, { x, y, depth }); return; }
   cancel(slot);
+  const began = PROF.ms && performance.now();
   const full = w + MARGIN * 2, tall = h + MARGIN * 2, res = Math.min(fast ? 0.7 : 1.5, (fast ? 1600 : 4000) / Math.max(full, tall));
   const name = 'piece' + app.paintCount++;
   const tex = app.scene.textures.createCanvas(name, Math.ceil(full * res), Math.ceil(tall * res)), c = tex.context;
@@ -28,7 +31,37 @@ export function piece(slot, key, w, h, x, y, depth, fast, paint, trim = false) {
   // Land blocks are small, but there are many of them, so they wait their turn too
   if (old && !fast && (tex.width * tex.height > SPREAD_PX || String(slot).startsWith('land:'))) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
   paint(c);
-  show(trim ? trimmed(next) : next);
+  show(trim && PROF.trim ? trimmed(next) : next);
+  if (!PROF.ms) return;
+  waitForCard();
+  const kind = typeof slot === 'string' ? slot.split(':')[0] : shown().find(i => i.id === slot)?.type || 'pond';
+  PROF.ms[kind] = (PROF.ms[kind] || 0) + performance.now() - began;
+}
+function waitForCard() {
+  const gl = (app.scene.game.renderer as any).gl;
+  if (gl) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+}
+// Throw every ground picture away, paint again and say how long each part took
+export function paintTimer() {
+  const buttons = [...document.querySelectorAll<any>('#painttimer button')];
+  for (const b of buttons) b.onclick = () => {
+    b.blur();
+    for (const p of pieces.values()) drop(p.img);
+    pieces.clear();
+    for (const slot of [...pending.keys()]) cancel(slot);
+    paintedFrom = '';
+    PROF.ms = {};
+    PROF.trim = !!b.dataset.trim;
+    const start = performance.now();
+    drawGround();
+    waitForCard();
+    const total = performance.now() - start, parts = Object.entries(PROF.ms as Record<string, number>).sort((a, z) => z[1] - a[1]);
+    const rest = total - parts.reduce((sum, [, ms]) => sum + ms, 0);
+    PROF.ms = null;
+    PROF.trim = true;
+    document.getElementById('paintms').textContent = (b.dataset.trim ? 'Normal' : 'No trim') + ': ' + Math.round(total) + ' ms. ' +
+      [...parts, ['other', rest] as [string, number]].map(([k, ms]) => k + ' ' + Math.round(ms)).join(', ');
+  };
 }
 // The box around every painted pixel, on a grid of `step`; a blank picture gives the smallest box
 export function paintedBox(data, w, h, step = 3) {
