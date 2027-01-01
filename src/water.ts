@@ -473,7 +473,7 @@ export function waterSystem(pools, plan, at, fast, used, look) {
     const ox = part.chunk.cx * WATER.chunk, oy = part.chunk.cy * WATER.chunk, id = part.chunk.cx + ',' + part.chunk.cy;
     for (const [name, depth, paint] of [['stones', 5000.1, paintWaterStones], ['deco', 5000.5, paintWaterDeco], ['bank', 5000.6, paintWaterBank]] as [string, number, Function][]) {
       used.add(name + ':' + id);
-      piece(name + ':' + id, part.key, WATER.chunk, WATER.chunk, ox, oy, depth, fast, c => paint(c, part, ox, oy), true);
+      piece(name + ':' + id, part.key, WATER.chunk, WATER.chunk, ox, oy, depth, fast, c => paint(c, part, ox, oy), 'painted');
     }
   }
   app.reflectStale = true;

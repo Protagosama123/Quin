@@ -93,4 +93,6 @@ assert.strictEqual(box, '[{"x":3,"y":3,"w":9,"h":6},{"x":0,"y":0,"w":1,"h":1}]')
 // Only land blocks wholly under a hill, ring included, are left unpainted
 const blocks = load().run(`JSON.stringify(landBlocks({ x: 0, z: 0, w: 20, d: 20 }, (x, z) => x >= 2 && x < 18 && z >= 2 && z < 18).filter(b => b.hidden).map(b => b.name))`);
 assert.strictEqual(blocks, '["1,1"]');
+// A canvas is cut on even pixels, never tighter than what was asked for
+assert.strictEqual(load().run(`JSON.stringify(evenBox({ x0: -1, y0: 3, x1: 7.5, y1: 10 }))`), '{"x0":-2,"y0":2,"x1":8,"y1":10}');
 console.log('all tests passed');

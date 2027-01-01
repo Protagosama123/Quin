@@ -14,24 +14,27 @@ app.paintCount = 0;
 export const pending = new Map(); // slot -> a big piece still being painted, a slice per frame
 export const SPREAD_PX = 1e6; // repaints larger than this are spread over frames
 // Temporary speed test: where does a full repaint spend its time?
-const PROF = { ms: null as any, trim: true };
-export function piece(slot, key, w, h, x, y, depth, fast, paint, trim = false) {
+const PROF = { ms: null as any };
+// A picture's canvas covers `box` (piece coordinates): the whole piece plus margin, a given rectangle, or 'painted' for just what gets drawn
+export function piece(slot, key, w, h, x, y, depth, fast, paint, box: any = null) {
   const old = pieces.get(slot), job = pending.get(slot);
   if (old && old.key === key && (fast || !old.fast)) { cancel(slot); old.img.setPosition(x + old.dx, y + old.dy).setDepth(depth); return; }
   if (job && job.key === key && !fast) { Object.assign(job, { x, y, depth }); return; }
   cancel(slot);
   const began = PROF.ms && performance.now();
   const full = w + MARGIN * 2, tall = h + MARGIN * 2, res = Math.min(fast ? 0.7 : 1.5, (fast ? 1600 : 4000) / Math.max(full, tall));
+  if (box === 'painted') box = paintedArea(w, h, paint);
+  box = evenBox(box || { x0: -MARGIN, y0: -MARGIN, x1: w + MARGIN, y1: h + MARGIN });
   const name = 'piece' + app.paintCount++;
-  const tex = app.scene.textures.createCanvas(name, Math.ceil(full * res), Math.ceil(tall * res)), c = tex.context;
+  const tex = app.scene.textures.createCanvas(name, Math.ceil((box.x1 - box.x0) * res), Math.ceil((box.y1 - box.y0) * res)), c = tex.context;
   c.scale(res, res);
-  c.translate(MARGIN, MARGIN);
-  const next = { slot, key, name, tex, x, y, depth, fast, res, trim, step: null };
+  c.translate(-box.x0, -box.y0);
+  const next = { slot, key, name, tex, x, y, depth, fast, res, left: box.x0 + MARGIN, top: box.y0 + MARGIN, step: null };
   // Only a repaint can wait: the old picture stays up meanwhile. A first paint or a drag preview is needed now
   // Land blocks are small, but there are many of them, so they wait their turn too
   if (old && !fast && (tex.width * tex.height > SPREAD_PX || String(slot).startsWith('land:'))) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
   paint(c);
-  show(trim && PROF.trim ? trimmed(next) : next);
+  show(next);
   if (!PROF.ms) return;
   waitForCard();
   const kind = typeof slot === 'string' ? slot.split(':')[0] : shown().find(i => i.id === slot)?.type || 'pond';
@@ -51,15 +54,13 @@ export function paintTimer() {
     for (const slot of [...pending.keys()]) cancel(slot);
     paintedFrom = '';
     PROF.ms = {};
-    PROF.trim = !!b.dataset.trim;
     const start = performance.now();
     drawGround();
     waitForCard();
     const total = performance.now() - start, parts = Object.entries(PROF.ms as Record<string, number>).sort((a, z) => z[1] - a[1]);
     const rest = total - parts.reduce((sum, [, ms]) => sum + ms, 0);
     PROF.ms = null;
-    PROF.trim = true;
-    document.getElementById('paintms').textContent = (b.dataset.trim ? 'Normal' : 'No trim') + ': ' + Math.round(total) + ' ms. ' +
+    document.getElementById('paintms').textContent = 'Repaint: ' + Math.round(total) + ' ms. ' +
       [...parts, ['other', rest] as [string, number]].map(([k, ms]) => k + ' ' + Math.round(ms)).join(', ');
   };
 }
@@ -76,13 +77,24 @@ export function paintedBox(data, w, h, step = 3) {
   const x = x0 - x0 % step, y = y0 - y0 % step;
   return { x, y, w: Math.ceil((x1 - x) / step) * step, h: Math.ceil((y1 - y) / step) * step };
 }
-// Most of a water layer is empty, so only its painted part is kept
-function trimmed(next) {
-  const { canvas, context } = next.tex, { width, height } = canvas, box = paintedBox(context.getImageData(0, 0, width, height).data, width, height);
-  const name = 'piece' + app.paintCount++, tex = app.scene.textures.createCanvas(name, box.w, box.h);
-  tex.context.drawImage(canvas, -box.x, -box.y);
-  app.scene.textures.remove(next.name);
-  return { ...next, name, tex, left: box.x / next.res, top: box.y / next.res };
+// Most of a water layer is empty. Its size is found on a small CPU canvas first, so the big one is never read back
+const PROBE = 0.25;
+let probe = null;
+function paintedArea(w, h, paint) {
+  probe ||= document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const wide = Math.ceil((w + MARGIN * 2) * PROBE), high = Math.ceil((h + MARGIN * 2) * PROBE);
+  probe.canvas.width = wide; // also wipes it
+  probe.canvas.height = high;
+  probe.scale(PROBE, PROBE);
+  probe.translate(MARGIN, MARGIN);
+  paint(probe);
+  const found = paintedBox(probe.getImageData(0, 0, wide, high).data, wide, high, 1);
+  const at = v => v / PROBE - MARGIN, pad = 4;
+  return { x0: at(found.x) - pad, y0: at(found.y) - pad, x1: at(found.x + found.w) + pad, y1: at(found.y + found.h) + pad };
+}
+// Even edges land on whole canvas pixels at every scale in use, so a smaller canvas paints the same picture
+export function evenBox({ x0, y0, x1, y1 }) {
+  return { x0: 2 * Math.floor(x0 / 2), y0: 2 * Math.floor(y0 / 2), x1: 2 * Math.ceil(x1 / 2), y1: 2 * Math.ceil(y1 / 2) };
 }
 export function show({ slot, key, name, tex, x, y, depth, fast, res, left = 0, top = 0 }) {
   const old = pieces.get(slot);
@@ -106,7 +118,7 @@ export function finishPieces() {
   const job = pending.values().next().value;
   if (!job || !job.step()) return;
   pending.delete(job.slot);
-  show(job.trim ? trimmed(job) : job);
+  show(job);
   if (!pending.size) { paintedFrom = ''; draw(); } // now the land it covers can go
 }
 export function drop(img) {
@@ -181,7 +193,8 @@ export function drawGround() {
       // While a hill is still being painted the old one is on screen, so nothing under it goes yet
       if (block.hidden && !(pending.size && pieces.has(slot))) continue;
       used.add(slot);
-      piece(slot, key, block.w, block.h, r.x * T + block.x, r.z * T + block.y, z, fast, c => paintLandBlock(c, r, front, block), true);
+      piece(slot, key, block.w, block.h, r.x * T + block.x, r.z * T + block.y, z, fast, c => paintLandBlock(c, r, front, block),
+        { x0: block.clip.x0 - block.x, y0: block.clip.y0 - block.y, x1: block.clip.x1 - block.x, y1: block.clip.y1 - block.y });
     }
   }
   for (const f of shown().filter(i => i.type === 'field')) {
