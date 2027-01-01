@@ -86,4 +86,8 @@ const read = i => (packed[i * 4] * 256 + packed[i * 4 + 1]) - 32768;
 assert.strictEqual(read(2) / 100, 12.34);
 assert.strictEqual(read(4) / 4, -500.25);
 assert.strictEqual(packed[3], 255);
+// Trimming keeps every painted pixel and drops the blank border
+const box = load().run(`(() => { const d = new Uint8Array(12 * 12 * 4); d[(4 * 12 + 5) * 4 + 3] = 9; d[(7 * 12 + 10) * 4 + 3] = 9;
+  return JSON.stringify([paintedBox(d, 12, 12), paintedBox(new Uint8Array(16), 2, 2)]); })()`);
+assert.strictEqual(box, '[{"x":3,"y":3,"w":9,"h":6},{"x":0,"y":0,"w":1,"h":1}]');
 console.log('all tests passed');

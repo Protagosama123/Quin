@@ -13,9 +13,9 @@ export const MARGIN = 56, pieces = new Map(); // slot -> { key, img }
 app.paintCount = 0;
 export const pending = new Map(); // slot -> a big piece still being painted, a slice per frame
 export const SPREAD_PX = 1e6; // repaints larger than this are spread over frames
-export function piece(slot, key, w, h, x, y, depth, fast, paint) {
+export function piece(slot, key, w, h, x, y, depth, fast, paint, trim = false) {
   const old = pieces.get(slot), job = pending.get(slot);
-  if (old && old.key === key && (fast || !old.fast)) { cancel(slot); old.img.setPosition(x - MARGIN, y - MARGIN).setDepth(depth); return; }
+  if (old && old.key === key && (fast || !old.fast)) { cancel(slot); old.img.setPosition(x + old.dx, y + old.dy).setDepth(depth); return; }
   if (job && job.key === key && !fast) { Object.assign(job, { x, y, depth }); return; }
   cancel(slot);
   const full = w + MARGIN * 2, tall = h + MARGIN * 2, res = Math.min(fast ? 0.7 : 1.5, (fast ? 1600 : 4000) / Math.max(full, tall));
@@ -27,13 +27,34 @@ export function piece(slot, key, w, h, x, y, depth, fast, paint) {
   // Only a repaint can wait: the old picture stays up meanwhile. A first paint or a drag preview is needed now
   if (old && !fast && tex.width * tex.height > SPREAD_PX) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
   paint(c);
-  show(next);
+  show(trim ? trimmed(next) : next);
 }
-export function show({ slot, key, name, tex, x, y, depth, fast, res }) {
+// The box around every painted pixel, on a grid of `step`; a blank picture gives the smallest box
+export function paintedBox(data, w, h, step = 3) {
+  let x0 = w, y0 = h, x1 = 0, y1 = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (data[(y * w + x) * 4 + 3]) {
+    if (x < x0) x0 = x;
+    if (x >= x1) x1 = x + 1;
+    if (y < y0) y0 = y;
+    y1 = y + 1;
+  }
+  if (!x1) return { x: 0, y: 0, w: 1, h: 1 };
+  const x = x0 - x0 % step, y = y0 - y0 % step;
+  return { x, y, w: Math.ceil((x1 - x) / step) * step, h: Math.ceil((y1 - y) / step) * step };
+}
+// Most of a water layer is empty, so only its painted part is kept
+function trimmed(next) {
+  const { canvas, context } = next.tex, { width, height } = canvas, box = paintedBox(context.getImageData(0, 0, width, height).data, width, height);
+  const name = 'piece' + app.paintCount++, tex = app.scene.textures.createCanvas(name, box.w, box.h);
+  tex.context.drawImage(canvas, -box.x, -box.y);
+  app.scene.textures.remove(next.name);
+  return { ...next, name, tex, left: box.x / next.res, top: box.y / next.res };
+}
+export function show({ slot, key, name, tex, x, y, depth, fast, res, left = 0, top = 0 }) {
   const old = pieces.get(slot);
   tex.refresh();
-  const img = app.scene.add.image(x - MARGIN, y - MARGIN, name).setOrigin(0).setScale(1 / res).setDepth(depth);
-  pieces.set(slot, { key, img, fast });
+  const dx = left - MARGIN, dy = top - MARGIN, img = app.scene.add.image(x + dx, y + dy, name).setOrigin(0).setScale(1 / res).setDepth(depth);
+  pieces.set(slot, { key, img, fast, dx, dy });
   if (!old) return;
   // New strokes fade in over the old ones; nothing pops
   if (fast) return drop(old.img);
@@ -62,7 +83,6 @@ export function drop(img) {
 
 // What the ground was last painted from. Scrolls, selections and hovering leave it alone
 export let paintedFrom = '';
-export function repaint() { paintedFrom = ''; draw(); }
 export function drawGround() {
   const state = JSON.stringify([shown(), app.world.tinted, !!app.preview]);
   if (state === paintedFrom) return;
