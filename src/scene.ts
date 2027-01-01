@@ -7,6 +7,7 @@ import { say, HELP } from './world';
 import { refresh } from './panels';
 import { skyPanel, blow, cycle, setHour, hour, pour, flow } from './sky';
 import { shaderWater, canShade } from './shader';
+import { frameMap } from './mapview';
 
 export class Village extends Phaser.Scene {
   declare paper: any;
@@ -33,11 +34,12 @@ export class Village extends Phaser.Scene {
     if (app.player) { walk(Math.min(delta, 50) / 1000); animateHero(Math.min(delta, 50) / 1000); }
     if (app.player) drawThings();
     aim();
-    blow(Math.min(delta, 50) / 1000);
+    const lively = frameMap(Math.min(delta, 50) / 1000);
+    if (lively) blow(Math.min(delta, 50) / 1000);
     if (cycle) setHour(hour + Math.min(delta, 50) / 1000 * 24 / cycle);
     app.dusk.setPosition(v.x - 64, v.y - 64).setSize(v.width + 128, v.height + 128);
     pour(Math.min(delta, 50) / 1000);
-    flow(Math.min(delta, 50) / 1000);
+    if (lively) flow(Math.min(delta, 50) / 1000);
     finishPieces();
   }
 }

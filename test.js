@@ -95,4 +95,13 @@ const blocks = load().run(`JSON.stringify(landBlocks({ x: 0, z: 0, w: 20, d: 20 
 assert.strictEqual(blocks, '["1,1"]');
 // A canvas is cut on even pixels, never tighter than what was asked for
 assert.strictEqual(load().run(`JSON.stringify(evenBox({ x0: -1, y0: 3, x1: 7.5, y1: 10 }))`), '{"x0":-2,"y0":2,"x1":8,"y1":10}');
+// Map distance: never at the fitted view, and water and wind wake only after the view stays close
+const map = load().run(`(() => {
+  let s = { mix: 0, calm: WAKE_S };
+  s = mapStep(s, true, 1); const out = [s.mix, s.calm];
+  s = mapStep(s, false, 0.1); out.push(s.calm < WAKE_S);
+  s = mapStep(s, false, 1); out.push(s.mix, s.calm === WAKE_S, isFar(0.3, 0.9), isFar(0.3, 0.3), isFar(0.5, 2));
+  return JSON.stringify(out);
+})()`);
+assert.strictEqual(map, '[1,0,true,0,true,true,false,false]');
 console.log('all tests passed');

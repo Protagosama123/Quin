@@ -317,7 +317,12 @@ export function fit() {
   const { x0, z0, x1, z1 } = bounds();
   view.x = (x0 + x1) * T / 2;
   view.y = (z0 + z1) * T / 2;
-  view.zoom = clamp(Math.min(app.scene.scale.width / ((x1 - x0 + 2) * T), app.scene.scale.height / ((z1 - z0 + 3) * T)), 0.2, 2);
+  view.zoom = fitZoom();
+}
+// The zoom at which the whole world fits the screen
+export function fitZoom() {
+  const { x0, z0, x1, z1 } = bounds();
+  return clamp(Math.min(app.scene.scale.width / ((x1 - x0 + 2) * T), app.scene.scale.height / ((z1 - z0 + 3) * T)), 0.2, 2);
 }
 
 // Where the pointer is, in the world's pixels
