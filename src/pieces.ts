@@ -1,4 +1,5 @@
 import { app } from './state';
+import { record, replay } from './spread';
 import { shown, isTerrain, covers, T, facing, TYPES, SHADES, problem, sized, clamp, itemAt } from './world';
 import { generated, EDGE, shapeCfg, hash } from './terrain';
 import { paintLand, paintMound, paintHills, paintField, paintBoulder, paintSteps, paintTrail, PALETTE, num } from './paint';
@@ -10,15 +11,26 @@ import { canopy, shape, cottage, block, hue, view, box, bounds } from './draw';
 // ---------- painted pieces: each thing is painted once onto its own canvas, then only moved ----------
 export const MARGIN = 56, pieces = new Map(); // slot -> { key, img }
 app.paintCount = 0;
+export const pending = new Map(); // slot -> a big piece still being painted, a slice per frame
+export const SPREAD_PX = 1e6; // repaints larger than this are spread over frames
 export function piece(slot, key, w, h, x, y, depth, fast, paint) {
-  const old = pieces.get(slot);
-  if (old && old.key === key && (fast || !old.fast)) { old.img.setPosition(x - MARGIN, y - MARGIN).setDepth(depth); return; }
+  const old = pieces.get(slot), job = pending.get(slot);
+  if (old && old.key === key && (fast || !old.fast)) { cancel(slot); old.img.setPosition(x - MARGIN, y - MARGIN).setDepth(depth); return; }
+  if (job && job.key === key && !fast) { Object.assign(job, { x, y, depth }); return; }
+  cancel(slot);
   const full = w + MARGIN * 2, tall = h + MARGIN * 2, res = Math.min(fast ? 0.7 : 1.5, (fast ? 1600 : 4000) / Math.max(full, tall));
   const name = 'piece' + app.paintCount++;
   const tex = app.scene.textures.createCanvas(name, Math.ceil(full * res), Math.ceil(tall * res)), c = tex.context;
   c.scale(res, res);
   c.translate(MARGIN, MARGIN);
+  const next = { slot, key, name, tex, x, y, depth, fast, res, step: null };
+  // Only a repaint can wait: the old picture stays up meanwhile. A first paint or a drag preview is needed now
+  if (old && !fast && tex.width * tex.height > SPREAD_PX) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
   paint(c);
+  show(next);
+}
+export function show({ slot, key, name, tex, x, y, depth, fast, res }) {
+  const old = pieces.get(slot);
   tex.refresh();
   const img = app.scene.add.image(x - MARGIN, y - MARGIN, name).setOrigin(0).setScale(1 / res).setDepth(depth);
   pieces.set(slot, { key, img, fast });
@@ -27,6 +39,19 @@ export function piece(slot, key, w, h, x, y, depth, fast, paint) {
   if (fast) return drop(old.img);
   img.setAlpha(0);
   app.scene.tweens.add({ targets: img, alpha: 1, duration: 180, onComplete: () => drop(old.img) });
+}
+export function cancel(slot) {
+  const job = pending.get(slot);
+  if (!job) return;
+  pending.delete(slot);
+  app.scene.textures.remove(job.name);
+}
+// Called every frame: carry on with one unfinished piece
+export function finishPieces() {
+  const job = pending.values().next().value;
+  if (!job || !job.step()) return;
+  pending.delete(job.slot);
+  show(job);
 }
 export function drop(img) {
   if (!img.scene) return;
@@ -97,6 +122,7 @@ export function drawGround() {
   app.deepTiles = new Set(pools.flatMap(({ it, tiles }) => tiles.map(p => (it.x + p.x) + ',' + (it.z + p.y))));
   settle(at);
   for (const [slot, p] of pieces) if (!used.has(slot)) { pieces.delete(slot); drop(p.img); }
+  for (const slot of pending.keys()) if (!used.has(slot)) cancel(slot);
   drawTrees(fast, at);
   paintedFrom = state;
 }

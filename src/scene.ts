@@ -1,6 +1,6 @@
 import { app } from './state';
 import { PALETTE } from './paint';
-import { makePaper, fit, drawThings, aim } from './pieces';
+import { makePaper, fit, drawThings, aim, finishPieces } from './pieces';
 import { HERO, walk, animateHero } from './play';
 import { wireCanvas } from './input';
 import { say, HELP } from './world';
@@ -36,6 +36,7 @@ export class Village extends Phaser.Scene {
     app.dusk.setPosition(v.x - 64, v.y - 64).setSize(v.width + 128, v.height + 128);
     pour(Math.min(delta, 50) / 1000);
     flow(Math.min(delta, 50) / 1000);
+    finishPieces();
   }
 }
 

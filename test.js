@@ -68,4 +68,16 @@ const keys = load().run(`(() => {
 })()`);
 assert.strictEqual(keys[0], keys[1]);
 assert.strictEqual(new Set(keys).size, 3);
+// A recorded painting replayed in slices makes the same calls in the same order
+const spread = load().run(`(() => {
+  const paint = c => { c.fillStyle = 'a'; for (let i = 0; i < 1000; i++) c.lineTo(i, i); c.fillStyle = 'b'; c.fill(); };
+  const log = [], canvas = new Proxy({}, { get: (_, n) => (...a) => n === 'getImageData' || log.push(n + a), set: (_, n, v) => { log.push(n + '=' + v); return true; } });
+  const direct = (paint(canvas), log.splice(0));
+  let clock = 0, steps = 0;
+  const step = replay(canvas, record(paint), () => (clock += 5));
+  while (!step()) steps++;
+  return { same: JSON.stringify(log) === JSON.stringify(direct), steps };
+})()`);
+assert.ok(spread.same);
+assert.ok(spread.steps > 0);
 console.log('all tests passed');
