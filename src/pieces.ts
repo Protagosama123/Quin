@@ -26,13 +26,17 @@ export function piece(slot, key, w, h, x, y, depth, fast, paint, box: any = null
   if (box === 'painted') box = paintedArea(w, h, paint);
   box = evenBox(box || { x0: -MARGIN, y0: -MARGIN, x1: w + MARGIN, y1: h + MARGIN });
   const name = 'piece' + app.paintCount++;
-  const tex = app.scene.textures.createCanvas(name, Math.ceil((box.x1 - box.x0) * res), Math.ceil((box.y1 - box.y0) * res)), c = tex.context;
+  // Our own canvas, handed to Phaser once painted: Phaser's createCanvas reads every pixel back as it makes one
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil((box.x1 - box.x0) * res);
+  canvas.height = Math.ceil((box.y1 - box.y0) * res);
+  const c = canvas.getContext('2d');
   c.scale(res, res);
   c.translate(-box.x0, -box.y0);
-  const next = { slot, key, name, tex, x, y, depth, fast, res, left: box.x0 + MARGIN, top: box.y0 + MARGIN, step: null };
+  const next = { slot, key, name, canvas, x, y, depth, fast, res, left: box.x0 + MARGIN, top: box.y0 + MARGIN, step: null };
   // Only a repaint can wait: the old picture stays up meanwhile. A first paint or a drag preview is needed now
   // Land blocks are small, but there are many of them, so they wait their turn too
-  if (old && !fast && (tex.width * tex.height > SPREAD_PX || String(slot).startsWith('land:'))) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
+  if (old && !fast && (canvas.width * canvas.height > SPREAD_PX || String(slot).startsWith('land:'))) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
   paint(c);
   show(next);
   if (!PROF.ms) return;
@@ -96,9 +100,9 @@ function paintedArea(w, h, paint) {
 export function evenBox({ x0, y0, x1, y1 }) {
   return { x0: 2 * Math.floor(x0 / 2), y0: 2 * Math.floor(y0 / 2), x1: 2 * Math.ceil(x1 / 2), y1: 2 * Math.ceil(y1 / 2) };
 }
-export function show({ slot, key, name, tex, x, y, depth, fast, res, left = 0, top = 0 }) {
+export function show({ slot, key, name, canvas, x, y, depth, fast, res, left = 0, top = 0 }) {
   const old = pieces.get(slot);
-  tex.refresh();
+  app.scene.textures.addImage(name, canvas); // uploads it to the card
   const dx = left - MARGIN, dy = top - MARGIN, img = app.scene.add.image(x + dx, y + dy, name).setOrigin(0).setScale(1 / res).setDepth(depth);
   pieces.set(slot, { key, img, fast, dx, dy });
   if (!old) return;
@@ -111,7 +115,6 @@ export function cancel(slot) {
   const job = pending.get(slot);
   if (!job) return;
   pending.delete(slot);
-  app.scene.textures.remove(job.name);
 }
 // Called every frame: carry on with one unfinished piece
 export function finishPieces() {
