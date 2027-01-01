@@ -86,30 +86,6 @@ export function resample(base, top, step) {
   return out;
 }
 
-// Grass strokes are copied from a ready-made sheet: tracing thousands of outlines was the slow part
-export const STAMP = { on: true, shapes: 8, len: 62, wid: 16, w: 84, h: 28, res: 1.5 };
-const sheets = new Map(); // one sheet per grass colour, so five tinted and five grey at most
-export function stampSheet(color) {
-  let sheet = sheets.get(color);
-  if (sheet) return sheet;
-  sheet = document.createElement('canvas');
-  sheet.width = STAMP.shapes * STAMP.w * STAMP.res;
-  sheet.height = STAMP.h * STAMP.res;
-  const c = sheet.getContext('2d');
-  c.scale(STAMP.res, STAMP.res);
-  for (let v = 0; v < STAMP.shapes; v++) stroke(c, (v + 0.5) * STAMP.w, STAMP.h / 2, 0, STAMP.len, STAMP.wid, color, v * 37 + 5);
-  sheets.set(color, sheet);
-  return sheet;
-}
-export function stampStroke(c, x, y, angle, len, color, seed) {
-  const w = STAMP.w * len / STAMP.len, sw = STAMP.w * STAMP.res; // stretched along its length only
-  c.save();
-  c.translate(x, y);
-  c.rotate(angle);
-  c.drawImage(stampSheet(color), seed % STAMP.shapes * sw, 0, sw, STAMP.h * STAMP.res, -w / 2, -STAMP.h / 2, w, STAMP.h);
-  c.restore();
-}
-
 // Grass the way a painter blocks it in: big shadow and light strokes, no separate blades
 export function grassField(c, x0, y0, x1, y1, tone, seed, keep?) {
   const light = (x, y) => { const n = fbm(x / 190, y / 120, seed + 5); return n < 0.43 ? -1 : n > 0.59 ? 1 : 0; };
@@ -119,9 +95,7 @@ export function grassField(c, x0, y0, x1, y1, tone, seed, keep?) {
       if (keep && !keep(px, py)) continue; // asked first: the noise below is the costly part
       const mass = light(px, py);
       if (!mass) continue;
-      const angle = (valueNoise(px / 150, py / 150, seed + 9) - 0.5) * 0.5, len = 30 + hash(col, row, seed + 3) * 32, color = pickFrom(G, tone + mass);
-      if (STAMP.on) stampStroke(c, px, py, angle, len, color, col * 131 + row);
-      else stroke(c, px, py, angle, len, STAMP.wid, color, col * 131 + row); // the old way, kept for the speed test
+      stroke(c, px, py, (valueNoise(px / 150, py / 150, seed + 9) - 0.5) * 0.5, 30 + hash(col, row, seed + 3) * 32, 16, pickFrom(G, tone + mass), col * 131 + row);
     }
   }
 }
