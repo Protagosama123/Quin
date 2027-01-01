@@ -86,28 +86,16 @@ export function resample(base, top, step) {
   return out;
 }
 
-// Grass the way a painter blocks it in: big shadow and light shapes first, then tufts only where they meet
-export function grassField(c, x0, y0, x1, y1, tone, seed, keep?, tufts?) {
+// Grass the way a painter blocks it in: big shadow and light strokes, no separate blades
+export function grassField(c, x0, y0, x1, y1, tone, seed, keep?) {
   const light = (x, y) => { const n = fbm(x / 190, y / 120, seed + 5); return n < 0.43 ? -1 : n > 0.59 ? 1 : 0; };
   for (let row = 0, y = y0; y < y1; y += 13, row++) {
     for (let x = x0 + (row % 2) * 15, col = 0; x < x1; x += 30, col++) {
       const k = hash(col, row, seed), px = x + (k - 0.5) * 26, py = y + (hash(col, row, seed + 1) - 0.5) * 7;
+      if (keep && !keep(px, py)) continue; // asked first: the noise below is the costly part
       const mass = light(px, py);
-      if (!mass || (keep && !keep(px, py))) continue;
+      if (!mass) continue;
       stroke(c, px, py, (valueNoise(px / 150, py / 150, seed + 9) - 0.5) * 0.5, 30 + hash(col, row, seed + 3) * 32, 16, pickFrom(G, tone + mass), col * 131 + row);
-    }
-  }
-  // A tuft takes the colour of the ground it grows from and pokes up into its neighbour
-  for (let row = 0, y = y0; y < y1; y += 20, row++) {
-    for (let x = x0 + (row % 2) * 13, col = 0; x < x1; x += 26, col++) {
-      const r = n => hash(col * 61 + row, n, seed + 2), px = x + (r(1) - 0.5) * 16, py = y + (r(2) - 0.5) * 12;
-      const below = light(px, py + 9), edge = below !== light(px, py - 9);
-      if (r(3) > (edge ? 0.75 : 0.025) || (keep && !keep(px, py)) || (tufts && !tufts(px, py))) continue;
-      const color = pickFrom(G, tone + below - (edge ? 0 : 1)), blades = 3 + Math.floor(r(4) * 3);
-      for (let b = 0; b < blades; b++) {
-        const lean = (b - (blades - 1) / 2) * 0.24 + 0.15, len = 10 + r(5 + b) * 9;
-        stroke(c, px + (b - blades / 2) * 3.5 + Math.sin(lean) * len / 2, py + 3 - Math.cos(lean) * len / 2, lean - 1.5708, len, 3.6, color, col * 7 + row * 13 + b);
-      }
     }
   }
 }
@@ -238,7 +226,7 @@ export function raise(base, seed, vary = 0) {
   return { base, top };
 }
 // One terrace: cast shadow, underpainting, then the strokes
-export function paintTier(c, shapes, tone, seed, inside?, detail?, tufts?) {
+export function paintTier(c, shapes, tone, seed, inside?, detail?) {
   const bases = shapes.map(s => s.base), tops = shapes.map(s => s.top);
   fillShapes(c, bases, ink(G[1]), 9, 8);
   fillShapes(c, bases, ink('s1'));
@@ -246,7 +234,7 @@ export function paintTier(c, shapes, tone, seed, inside?, detail?, tufts?) {
   const xs = tops.flat().map(q => q.x), ys = tops.flat().map(q => q.y);
   const box = [xs.reduce((a, b) => Math.min(a, b)), ys.reduce((a, b) => Math.min(a, b)), xs.reduce((a, b) => Math.max(a, b)), ys.reduce((a, b) => Math.max(a, b))];
   clipped(c, tops, () => {
-    grassField(c, ...(box as [any, any, any, any]), tone, seed, inside, tufts);
+    grassField(c, ...(box as [any, any, any, any]), tone, seed, inside);
     if (detail) detail();
   });
   for (const s of shapes) {
@@ -292,12 +280,7 @@ export function paintHills(c, item) {
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (!(extra[(y + dy) * w + x + dx] > k)) return true;
       return false;
     };
-    // The foot of the next wall stays clean
-    const clear = (px, py) => {
-      const x = Math.floor(px / T), y = Math.floor(py / T);
-      return ![0, 1, 2].some(up => extra[(y - up) * w + x] > k);
-    };
-    paintTier(c, shapes, k % 2 ? 2 : 3, seed + k, open, () => trail(k), clear);
+    paintTier(c, shapes, k % 2 ? 2 : 3, seed + k, open, () => trail(k));
     for (const key of stairs) {
       const [x, y] = key.split(',').map(Number);
       if (extra[y * w + x] !== k || extra[(y + 1) * w + x] >= k) continue;
@@ -326,7 +309,7 @@ export function paintMound(c, r, tier) {
 }
 
 // Flat ground: an underpainted sheet with ragged, brushed edges and a stone lip at the front
-export function paintLand(c, r, front) {
+export function paintLand(c, r, front, keep?) {
   const w = r.w * T, h = r.d * T, edge = [];
   const side = (ax, ay, bx, by, k) => {
     const n = Math.max(1, Math.round(Math.hypot(bx - ax, by - ay) / 24));
@@ -337,7 +320,7 @@ export function paintLand(c, r, front) {
   };
   side(0, 0, w, 0, 1); side(w, 0, w, h, 2); side(w, h, 0, h, 3); side(0, h, 0, 0, 4);
   fillShapes(c, [edge], ink('g2'));
-  clipped(c, [edge], () => grassField(c, 0, 0, w, h, 2, 11));
+  clipped(c, [edge], () => grassField(c, 0, 0, w, h, 2, 11, keep));
   resample(edge, edge, 14).forEach((q, i) => stroke(c, q.top.x, q.top.y, Math.atan2(q.nx, -q.ny), 24, 7, ink(i % 3 ? 'g1' : 'g2'), i));
   // The front lip is a low cliff: one open run of wall per unbroken stretch of front tiles
   const runs = [];

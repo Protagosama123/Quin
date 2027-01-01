@@ -23,9 +23,10 @@ export function piece(slot, key, w, h, x, y, depth, fast, paint, trim = false) {
   const tex = app.scene.textures.createCanvas(name, Math.ceil(full * res), Math.ceil(tall * res)), c = tex.context;
   c.scale(res, res);
   c.translate(MARGIN, MARGIN);
-  const next = { slot, key, name, tex, x, y, depth, fast, res, step: null };
+  const next = { slot, key, name, tex, x, y, depth, fast, res, trim, step: null };
   // Only a repaint can wait: the old picture stays up meanwhile. A first paint or a drag preview is needed now
-  if (old && !fast && tex.width * tex.height > SPREAD_PX) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
+  // Land blocks are small, but there are many of them, so they wait their turn too
+  if (old && !fast && (tex.width * tex.height > SPREAD_PX || String(slot).startsWith('land:'))) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
   paint(c);
   show(trim ? trimmed(next) : next);
 }
@@ -72,7 +73,8 @@ export function finishPieces() {
   const job = pending.values().next().value;
   if (!job || !job.step()) return;
   pending.delete(job.slot);
-  show(job);
+  show(job.trim ? trimmed(job) : job);
+  if (!pending.size) { paintedFrom = ''; draw(); } // now the land it covers can go
 }
 export function drop(img) {
   if (!img.scene) return;
@@ -83,6 +85,31 @@ export function drop(img) {
 
 // What the ground was last painted from. Scrolls, selections and hovering leave it alone
 export let paintedFrom = '';
+// Land is painted in blocks, so that the ones buried under a hill need no texture
+export const LAND_BLOCK_TILES = 8;
+export function landBlocks(r, underHill) {
+  const size = LAND_BLOCK_TILES * T, w = r.w * T, h = r.d * T, out = [];
+  for (let bz = 0; bz * LAND_BLOCK_TILES < r.d; bz++) for (let bx = 0; bx * LAND_BLOCK_TILES < r.w; bx++) {
+    const x = bx * size, y = bz * size, bw = Math.min(size, w - x), bh = Math.min(size, h - y);
+    // Hidden only when every tile of the block, and the ring round it, stands under a hill
+    let hidden = true;
+    for (let tz = y / T - 1; hidden && tz <= (y + bh) / T; tz++)
+      for (let tx = x / T - 1; hidden && tx <= (x + bw) / T; tx++) hidden = underHill(r.x + tx, r.z + tz);
+    // Outer blocks also own what spills past the land's edge; inner ones overlap by a pixel against seams
+    const clip = { x0: x ? x - 1 : -MARGIN, y0: y ? y - 1 : -MARGIN, x1: x + bw < w ? x + bw + 1 : w + MARGIN, y1: y + bh < h ? y + bh + 1 : h + MARGIN };
+    out.push({ name: bx + ',' + bz, x, y, w: bw, h: bh, clip, hidden });
+  }
+  return out;
+}
+export function paintLandBlock(c, r, front, { x, y, clip }) {
+  const reach = 48; // longest grass stroke, so one that starts next door still arrives
+  c.translate(-x, -y);
+  c.beginPath();
+  c.rect(clip.x0, clip.y0, clip.x1 - clip.x0, clip.y1 - clip.y0);
+  c.clip();
+  paintLand(c, r, front, (px, py) => px > clip.x0 - reach && px < clip.x1 + reach && py > clip.y0 - reach && py < clip.y1 + reach);
+}
+
 export function drawGround() {
   const state = JSON.stringify([shown(), app.world.tinted, !!app.preview]);
   if (state === paintedFrom) return;
@@ -102,16 +129,28 @@ export function drawGround() {
     used.add(it.id);
     piece(it.id, look + key, w, h, it.x * T, it.z * T, z, fast, paint);
   };
-  for (const r of rects.filter(i => i.type === 'land')) {
-    const front = [];
-    for (let x = 0; x < r.w; x++) if (!landAt(r.x + x, r.z + r.d)) front.push(x);
-    add(r, ['land', r.w, r.d, r.id, front], c => paintLand(c, r, front));
-  }
+  // Land is laid first but painted last: which of it shows depends on the hills over it
+  const lands = rects.filter(i => i.type === 'land').map(r => ({ r, z: depth++ }));
   for (const r of rects.filter(i => i.type === 'hill').sort((a, b) => b.w * b.d - a.w * a.d)) {
     const tier = Math.max(0, at(r.x + (r.w >> 1), r.z + (r.d >> 1)) - 1);
     add(r, JSON.stringify(['hill', r.w, r.d, r.h, r.round, r.id, tier]), c => paintMound(c, r, tier));
   }
   for (const r of rects.filter(i => i.type === 'gen')) add(r, JSON.stringify(['gen', r.w, r.d, shapeCfg(r.cfg)]), c => paintHills(c, r));
+  const hills = rects.filter(i => i.type === 'gen').map(g => ({ g, extra: generated(g).extra }));
+  const underHill = (x, z) => hills.some(({ g, extra }) =>
+    x >= g.x && z >= g.z && x < g.x + g.w && z < g.z + g.d && extra[(z - g.z) * g.w + x - g.x] > 0);
+  for (const { r, z } of lands) {
+    const front = [];
+    for (let x = 0; x < r.w; x++) if (!landAt(r.x + x, r.z + r.d)) front.push(x);
+    const key = look + JSON.stringify(['land', r.w, r.d, r.id, front]);
+    for (const block of landBlocks(r, underHill)) {
+      const slot = 'land:' + r.id + ':' + block.name;
+      // While a hill is still being painted the old one is on screen, so nothing under it goes yet
+      if (block.hidden && !(pending.size && pieces.has(slot))) continue;
+      used.add(slot);
+      piece(slot, key, block.w, block.h, r.x * T + block.x, r.z * T + block.y, z, fast, c => paintLandBlock(c, r, front, block), true);
+    }
+  }
   for (const f of shown().filter(i => i.type === 'field')) {
     const open = [];
     for (let y = 0; y < f.d; y++) for (let x = 0; x < f.w; x++) if (at(f.x + x, f.z + y) && !facing(at, f.x + x, f.z + y)) open.push([x, y]);
@@ -142,7 +181,12 @@ export function drawGround() {
   app.waterTiles = flowing.wet;
   app.deepTiles = new Set(pools.flatMap(({ it, tiles }) => tiles.map(p => (it.x + p.x) + ',' + (it.z + p.y))));
   settle(at);
-  for (const [slot, p] of pieces) if (!used.has(slot)) { pieces.delete(slot); drop(p.img); }
+  for (const [slot, p] of pieces) if (!used.has(slot)) {
+    pieces.delete(slot);
+    // Land leaves a moment late, so a hill fading in over it never shows bare paper
+    if (String(slot).startsWith('land:') && !fast) app.scene.time.delayedCall(250, () => drop(p.img));
+    else drop(p.img);
+  }
   for (const slot of pending.keys()) if (!used.has(slot)) cancel(slot);
   drawTrees(fast, at);
   paintedFrom = state;
