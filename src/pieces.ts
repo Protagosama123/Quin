@@ -62,6 +62,7 @@ export function drop(img) {
 
 // What the ground was last painted from. Scrolls, selections and hovering leave it alone
 export let paintedFrom = '';
+export function repaint() { paintedFrom = ''; draw(); }
 export function drawGround() {
   const state = JSON.stringify([shown(), app.world.tinted, !!app.preview]);
   if (state === paintedFrom) return;

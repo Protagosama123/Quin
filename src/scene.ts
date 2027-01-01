@@ -1,11 +1,25 @@
 import { app } from './state';
 import { PALETTE } from './paint';
-import { makePaper, fit, drawThings, aim, finishPieces } from './pieces';
+import { makePaper, fit, drawThings, aim, finishPieces, repaint } from './pieces';
 import { HERO, walk, animateHero } from './play';
 import { wireCanvas } from './input';
 import { say, HELP } from './world';
 import { refresh } from './panels';
 import { skyPanel, blow, cycle, setHour, hour, pour, flow } from './sky';
+import { shaderWater, canShade } from './shader';
+
+// Painted or shader water, to compare them on the same pond
+export function waterSwitch() {
+  const box = document.getElementById('watermode'), buttons = [...document.querySelectorAll<any>('#watermode button')];
+  if (!box) return;
+  box.hidden = !canShade();
+  for (const b of buttons) b.onclick = () => {
+    shaderWater.on = !!b.dataset.shader;
+    for (const o of buttons) o.classList.toggle('on', o === b);
+    b.blur(); // so Space and arrows stay with the walker
+    repaint();
+  };
+}
 
 export class Village extends Phaser.Scene {
   declare paper: any;
@@ -23,6 +37,7 @@ export class Village extends Phaser.Scene {
     say(HELP);
     refresh();
     skyPanel();
+    waterSwitch();
   }
   update(t, delta) {
     // The paper fills the view but its grain stays put on the world

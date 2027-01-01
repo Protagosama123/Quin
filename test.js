@@ -80,4 +80,10 @@ const spread = load().run(`(() => {
 })()`);
 assert.ok(spread.same);
 assert.ok(spread.steps > 0);
+// The shader reads back from the packed picture the depth and distance that went in
+const packed = load().run(`packGrid({ size: 2, d: [-99, 0, 12.34, 60], f: [14, 14, 14, 14], u: [-500.25, 0, 1, 3000], v: [1, 2, 3, 4] })`);
+const read = i => (packed[i * 4] * 256 + packed[i * 4 + 1]) - 32768;
+assert.strictEqual(read(2) / 100, 12.34);
+assert.strictEqual(read(4) / 4, -500.25);
+assert.strictEqual(packed[3], 255);
 console.log('all tests passed');
