@@ -2,7 +2,7 @@ import { app } from './state';
 import { record, replay } from './spread';
 import { shown, isTerrain, covers, T, facing, TYPES, SHADES, problem, sized, clamp, itemAt } from './world';
 import { generated, EDGE, shapeCfg, hash } from './terrain';
-import { paintLand, paintMound, paintHills, paintField, paintBoulder, paintSteps, paintTrail, PALETTE, num } from './paint';
+import { paintLand, paintMound, paintHills, paintField, paintBoulder, paintSteps, paintTrail, STAMP, PALETTE, num } from './paint';
 import { hillPonds, pondTiles, drawTrees } from './sky';
 import { pondShape, planWater, waterSystem } from './water';
 import { settle } from './houses';
@@ -81,6 +81,25 @@ export function drop(img) {
   const name = img.texture.key;
   img.destroy();
   app.scene.textures.remove(name);
+}
+
+// Speed test for the grass: throw every ground picture away, paint again and time it
+export function grassSwitch() {
+  const buttons = [...document.querySelectorAll<any>('#grasspaint button')];
+  for (const b of buttons) b.onclick = () => {
+    STAMP.on = !!b.dataset.p;
+    for (const o of buttons) o.classList.toggle('on', o === b);
+    b.blur();
+    for (const p of pieces.values()) drop(p.img);
+    pieces.clear();
+    for (const slot of [...pending.keys()]) cancel(slot);
+    paintedFrom = '';
+    const start = performance.now();
+    drawGround();
+    const gl = (app.scene.game.renderer as any).gl;
+    if (gl) gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); // wait for the card to finish
+    document.getElementById('paintms').textContent = (STAMP.on ? 'Stamped' : 'Traced') + ' repaint: ' + Math.round(performance.now() - start) + ' ms';
+  };
 }
 
 // What the ground was last painted from. Scrolls, selections and hovering leave it alone

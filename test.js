@@ -93,4 +93,11 @@ assert.strictEqual(box, '[{"x":3,"y":3,"w":9,"h":6},{"x":0,"y":0,"w":1,"h":1}]')
 // Only land blocks wholly under a hill, ring included, are left unpainted
 const blocks = load().run(`JSON.stringify(landBlocks({ x: 0, z: 0, w: 20, d: 20 }, (x, z) => x >= 2 && x < 18 && z >= 2 && z < 18).filter(b => b.hidden).map(b => b.name))`);
 assert.strictEqual(blocks, '["1,1"]');
+// Grass stamps: one sheet a colour, and the copy stays inside that sheet whatever the seed
+const stamped = load().run(`(() => {
+  const calls = [], ctx = new Proxy({}, { get: (_, n) => (...a) => { if (n === 'drawImage') calls.push(a); } });
+  for (let seed = 0; seed < 50; seed++) stampStroke(ctx, 0, 0, 0, 30 + seed % 32, seed % 2 ? '#111111' : '#222222', seed);
+  return JSON.stringify([new Set(calls.map(a => a[0])).size, calls.every(a => a[1] >= 0 && a[1] + a[3] <= a[0].width)]);
+})()`);
+assert.strictEqual(stamped, '[2,true]');
 console.log('all tests passed');
