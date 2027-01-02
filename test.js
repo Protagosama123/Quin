@@ -24,6 +24,10 @@ const hash = crypto.createHash('sha1').update(hills).digest('hex');
 if (process.argv.includes('--hash')) { console.log(hash); process.exit(); }
 assert.strictEqual(hash, 'ee48c3c4eae2d78047fa45ae1fc55c47a8667df7', 'hill shapes changed');
 
+// The world meter counts the ground it spans and the ponds that send a river
+assert.strictEqual(load().run(`JSON.stringify(worldCounts([{ type: 'land', x: -10, z: 0, w: 20, d: 10 }, { type: 'gen', x: 20, z: 5, w: 10, d: 10 }, { type: 'pond', x: 99, z: 99, w: 5, d: 5, streams: 1 }, { type: 'pond', x: 0, z: 0, w: 5, d: 5 }]))`),
+  '{"wide":40,"long":15,"lands":1,"hills":1,"ponds":2,"rivers":1}');
+
 // A save that cannot be read is copied aside before anything can write over it
 const KEY = load().run('KEY');
 for (const bad of ['{not json', '{"items":[{"type":"nope"}]}']) {

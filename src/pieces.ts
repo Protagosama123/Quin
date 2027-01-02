@@ -1,3 +1,4 @@
+import { editStarted } from './meter';
 import { app } from './state';
 import { record, replay } from './spread';
 import { shown, isTerrain, covers, T, facing, TYPES, SHADES, problem, sized, clamp, itemAt } from './world';
@@ -152,6 +153,7 @@ export function drawGround() {
   if (app.preview) return;
   const state = JSON.stringify([shown(), app.world.tinted, !!app.preview]);
   if (state === paintedFrom) return;
+  editStarted();
   const rects = shown().filter(isTerrain), heights = new Map();
   for (const type of ['land', 'gen', 'hill']) for (const r of rects.filter(i => i.type === type)) {
     const extra = type === 'gen' && generated(r).extra; // once a hill, not once a tile: looking it up is slow

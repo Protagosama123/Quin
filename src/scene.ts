@@ -8,6 +8,7 @@ import { refresh } from './panels';
 import { skyPanel, blow, cycle, setHour, hour, pour, flow } from './sky';
 import { shaderWater, canShade } from './shader';
 import { frameMap } from './mapview';
+import { meterTick } from './meter';
 
 export class Village extends Phaser.Scene {
   declare paper: any;
@@ -42,6 +43,7 @@ export class Village extends Phaser.Scene {
     pour(Math.min(delta, 50) / 1000);
     if (lively) flow(Math.min(delta, 50) / 1000);
     finishPieces();
+    meterTick();
   }
 }
 
