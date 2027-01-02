@@ -6,7 +6,7 @@ import { paintLand, paintMound, paintHills, paintField, paintBoulder, paintSteps
 import { hillPonds, pondTiles, drawTrees } from './sky';
 import { pondShape, planWater, waterSystem } from './water';
 import { settle } from './houses';
-import { canGpu, gpuLandBlock } from './gpu';
+import { canGpu, gpuLandBlock, gpuPicture } from './gpu';
 import { canopy, shape, cottage, block, hue, view, box, bounds } from './draw';
 
 // ---------- painted pieces: each thing is painted once onto its own canvas, then only moved ----------
@@ -159,11 +159,13 @@ export function drawGround() {
   };
   // Land is laid first but painted last: which of it shows depends on the hills over it
   const lands = rects.filter(i => i.type === 'land').map(r => ({ r, z: depth++ }));
+  // A hill is painted by the card where there is one; the same painter draws on a canvas otherwise
+  const onCard = paint => canGpu() ? { gpu: (name, box, res) => gpuPicture(name, box, res, paint) } : paint;
   for (const r of rects.filter(i => i.type === 'hill').sort((a, b) => b.w * b.d - a.w * a.d)) {
     const tier = Math.max(0, at(r.x + (r.w >> 1), r.z + (r.d >> 1)) - 1);
-    add(r, JSON.stringify(['hill', r.w, r.d, r.h, r.round, r.id, tier]), c => paintMound(c, r, tier));
+    add(r, JSON.stringify(['hill', r.w, r.d, r.h, r.round, r.id, tier]), onCard(c => paintMound(c, r, tier)));
   }
-  for (const r of rects.filter(i => i.type === 'gen')) add(r, JSON.stringify(['gen', r.w, r.d, shapeCfg(r.cfg)]), c => paintHills(c, r));
+  for (const r of rects.filter(i => i.type === 'gen')) add(r, JSON.stringify(['gen', r.w, r.d, shapeCfg(r.cfg)]), onCard(c => paintHills(c, r)));
   const hills = rects.filter(i => i.type === 'gen').map(g => ({ g, extra: generated(g).extra }));
   const underHill = (x, z) => hills.some(({ g, extra }) =>
     x >= g.x && z >= g.z && x < g.x + g.w && z < g.z + g.d && extra[(z - g.z) * g.w + x - g.x] > 0);

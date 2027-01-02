@@ -109,4 +109,8 @@ assert.ok(load().run(`(() => { const before = paintedFrom; app.preview = app.wor
 // The GPU eraser cuts the land's outline by side, so each side must end where it says
 const lip = load().run(`(() => { const { pts, sides } = landEdge({ w: 5, d: 3, id: 1 }); return JSON.stringify([sides[3] === pts.length, pts[sides[0]], pts[sides[1]], pts[sides[2]]]); })()`);
 assert.strictEqual(lip, '[true,{"x":160,"y":0},{"x":160,"y":96},{"x":0,"y":96}]');
+// Loops inside loops: a ring has one hole, and an island in the hole is filled again
+const nested = load().run(`(() => { const sq = (a, b) => [{ x: a, y: a }, { x: b, y: a }, { x: b, y: b }, { x: a, y: b }];
+  return JSON.stringify(nest([sq(0, 10), sq(2, 8), sq(4, 6), sq(20, 30)]).map(f => [f.outer[0].x, f.holes.map(h => h[0].x)])); })()`);
+assert.strictEqual(nested, '[[0,[2]],[4,[]],[20,[]]]');
 console.log('all tests passed');
