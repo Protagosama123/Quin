@@ -111,8 +111,9 @@ export function streamPaths(it, at, bare, stairTrail) {
 }
 
 // A path of tiles as a flowing line: rounded off, swaying, wider at bends and where it has cut a ledge
-export function streamLine(path, at, seed) {
+export function streamLine(path, at, seed, mouth?) { // mouth: the point on another river this one ends at
   let way = path.map(p => ({ x: (p.x + 0.5) * T, y: (p.z + 0.5) * T }));
+  if (mouth) way[way.length - 1] = mouth;
   for (let pass = 0; pass < 3; pass++) way = way.map((p, i) => (i && i < way.length - 1 ? { x: (way[i - 1].x + p.x * 2 + way[i + 1].x) / 4, y: (way[i - 1].y + p.y * 2 + way[i + 1].y) / 4 } : p));
   const pts = [];
   for (let i = 0; i < way.length - 1; i++) {
@@ -140,12 +141,39 @@ export function streamLine(path, at, seed) {
     p.turn = turn;
     let half = 8 + 5 * valueNoise(p.s / 40, 1.5, seed + 304) + Math.min(6, Math.abs(turn) * 6);
     for (const c of cuts) half += 6 * Math.exp(-(((p.s - c.s) / 22) ** 2));
-    p.ease = 0.3 + 0.7 * clamp((s - p.s) / 110, 0, 1); // thins away into the land
+    p.ease = mouth ? 1 : 0.3 + 0.7 * clamp((s - p.s) / 110, 0, 1); // thins away into the land, unless it joins a river
     p.half = half * p.ease;
   });
   const n2 = pts.map((_, i) => normal(i));
   pts.forEach((p, i) => { p.nx = n2[i].x; p.ny = n2[i].y; });
   return { pts, cuts, length: s };
+}
+
+const JOIN_TILES = 3; // a river this close to running water flows into it
+
+// Oldest pond first, so it keeps its course; a later river that comes close joins it and stops there
+export function joinedStreams(pools, at, bare, ways) {
+  const running = new Map(), lines = [];
+  const near = p => {
+    let best = null, far = Infinity;
+    for (let dz = -JOIN_TILES; dz <= JOIN_TILES; dz++) for (let dx = -JOIN_TILES; dx <= JOIN_TILES; dx++) {
+      const q = running.get((p.x + dx) + ',' + (p.z + dz)), d = Math.hypot(dx, dz);
+      if (q && d < far && at(p.x + dx, p.z + dz) <= at(p.x, p.z)) { best = q; far = d; } // water never climbs
+    }
+    return best;
+  };
+  for (const { it } of [...pools].sort((a, b) => a.it.id - b.it.id)) streamPaths(it, at, bare, ways).forEach((path, n) => {
+    let mouth = null;
+    const end = path.findIndex((p, i) => i > 4 && (mouth = near(p))); // not right at its own spring
+    const line = streamLine(end < 0 ? path : path.slice(0, end + 1), at, it.id * 13 + n * 7, mouth);
+    if (!line) return;
+    lines.push(line);
+    for (const p of line.pts) {
+      const k = Math.floor(p.x / T) + ',' + Math.floor(p.y / T);
+      if (!running.has(k)) running.set(k, { x: p.x, y: p.y });
+    }
+  });
+  return lines;
 }
 
 // Squares of the field from the last call, by what they were worked out from
@@ -470,11 +498,7 @@ export function planWater(pools, at, bare, look) {
     stair: (x, z) => local(x, z).some(({ made, i, j }) => made.stairs.has(i + ',' + j)),
     trail: (x, z) => local(x, z).some(({ g, made, i, j }) => made.dirt.includes(j * g.w + i))
   };
-  const lines = [];
-  for (const { it } of pools) streamPaths(it, at, bare, ways).forEach((path, n) => {
-    const line = streamLine(path, at, it.id * 13 + n * 7);
-    if (line) lines.push(line);
-  });
+  const lines = joinedStreams(pools, at, bare, ways);
   const key = look + JSON.stringify([pools.map(p => p.key), lines.map(l => l.pts.filter((_, i) => i % 6 === 0).map(p => [Math.round(p.x), Math.round(p.y), Math.round(p.half)]))]);
   const wet = new Set();
   for (const { it, tiles } of pools) for (const p of tiles) wet.add((it.x + p.x) + ',' + (it.z + p.y));

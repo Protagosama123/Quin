@@ -28,6 +28,15 @@ assert.strictEqual(hash, 'ee48c3c4eae2d78047fa45ae1fc55c47a8667df7', 'hill shape
 assert.strictEqual(load().run(`JSON.stringify(worldCounts([{ type: 'land', x: -10, z: 0, w: 20, d: 10 }, { type: 'gen', x: 20, z: 5, w: 10, d: 10 }, { type: 'pond', x: 99, z: 99, w: 5, d: 5, streams: 1 }, { type: 'pond', x: 0, z: 0, w: 5, d: 5 }]))`),
   '{"wide":40,"long":15,"lands":1,"hills":1,"ponds":2,"rivers":1}');
 
+// Rivers join: a later one ends on an earlier one, and the oldest keeps the course it has on its own
+const rivers = load().run(`
+  const at = (x, z) => (x >= 0 && x < 60 && z >= 0 && z < 60 ? 1 : 0), ways = { stair: () => false, trail: () => false };
+  const pools = [[5, 5], [45, 5], [5, 45], [45, 45], [25, 5], [25, 45]].map(([x, z], i) => ({ it: { id: i + 1, x, z, w: 7, d: 5, streams: 1 } }));
+  const all = joinedStreams(pools, at, new Set(), ways), alone = joinedStreams(pools.slice(0, 1), at, new Set(), ways);
+  const joins = (l, i) => { const e = l.pts[l.pts.length - 1]; return all.slice(0, i).some(o => o.pts.some(q => Math.hypot(q.x - e.x, q.y - e.y) < 6)); };
+  JSON.stringify({ joined: all.filter(joins).length, oldestSame: JSON.stringify(all[0]) === JSON.stringify(alone[0]) })`);
+assert.ok(JSON.parse(rivers).joined > 0 && JSON.parse(rivers).oldestSame, rivers);
+
 // A save that cannot be read is copied aside before anything can write over it
 const KEY = load().run('KEY');
 for (const bad of ['{not json', '{"items":[{"type":"nope"}]}']) {
