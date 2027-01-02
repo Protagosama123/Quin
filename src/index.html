@@ -47,6 +47,7 @@ input,textarea{font:inherit;width:100%;padding:5px 8px;border:1px solid #d4d4d8;
 .shades{display:flex;gap:6px;margin:4px 0 12px}
 .shades button{width:26px;height:26px;padding:0}
 .shades button.on{outline:2px solid #18181b;outline-offset:2px}
+#gputest button{width:auto;height:auto;padding:4px 10px}
 .hint{color:#71717a;line-height:1.5}
 #msg.off{opacity:0}
 #sky{margin-top:16px;padding-top:12px;border-top:1px solid #e4e4e7}
@@ -84,6 +85,9 @@ body.chara #tools{display:none}
   <h2 style="margin-top:16px">Rain: <span id="rainnow">Paused</span></h2>
   <button id="rainrun">Play rain</button>
   <div id="rainmode" class="shades"><button data-m="auto" class="on">Auto</button><button data-m="light">Light</button><button data-m="medium">Medium</button><button data-m="heavy">Heavy</button></div>
+  <h2 style="margin-top:16px">GPU test: land grass</h2>
+  <div id="gputest" class="shades"><button data-m="now">As now</button><button data-m="gpu">GPU strokes</button><button data-m="hide">Hide</button></div>
+  <p class="hint" id="gpums">Each button paints 5 times and shows the middle time. The result is laid over the land.</p>
 </div></aside>
 <dialog id="dlg">
   <p class="hint">This is your village as text. Copy it to back it up, or paste a saved one and press Load.</p>

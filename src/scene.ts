@@ -8,6 +8,7 @@ import { refresh } from './panels';
 import { skyPanel, blow, cycle, setHour, hour, pour, flow } from './sky';
 import { shaderWater, canShade } from './shader';
 import { frameMap } from './mapview';
+import { gpuTest } from './gputest';
 
 export class Village extends Phaser.Scene {
   declare paper: any;
@@ -26,6 +27,7 @@ export class Village extends Phaser.Scene {
     say(HELP);
     refresh();
     skyPanel();
+    gpuTest();
   }
   update(t, delta) {
     // The paper fills the view but its grain stays put on the world

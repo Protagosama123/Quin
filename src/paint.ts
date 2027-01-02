@@ -87,7 +87,7 @@ export function resample(base, top, step) {
 }
 
 // Grass the way a painter blocks it in: big shadow and light strokes, no separate blades
-export function grassField(c, x0, y0, x1, y1, tone, seed, keep?) {
+export function grassField(c, x0, y0, x1, y1, tone, seed, keep?, draw = stroke) {
   const light = (x, y) => { const n = fbm(x / 190, y / 120, seed + 5); return n < 0.43 ? -1 : n > 0.59 ? 1 : 0; };
   for (let row = 0, y = y0; y < y1; y += 13, row++) {
     for (let x = x0 + (row % 2) * 15, col = 0; x < x1; x += 30, col++) {
@@ -95,7 +95,7 @@ export function grassField(c, x0, y0, x1, y1, tone, seed, keep?) {
       if (keep && !keep(px, py)) continue; // asked first: the noise below is the costly part
       const mass = light(px, py);
       if (!mass) continue;
-      stroke(c, px, py, (valueNoise(px / 150, py / 150, seed + 9) - 0.5) * 0.5, 30 + hash(col, row, seed + 3) * 32, 16, pickFrom(G, tone + mass), col * 131 + row);
+      draw(c, px, py, (valueNoise(px / 150, py / 150, seed + 9) - 0.5) * 0.5, 30 + hash(col, row, seed + 3) * 32, 16, pickFrom(G, tone + mass), col * 131 + row);
     }
   }
 }
