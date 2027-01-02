@@ -15,11 +15,16 @@ app.paintCount = 0;
 export const pending = new Map(); // slot -> a big piece still being painted, a slice per frame
 export const SPREAD_PX = 1e6; // repaints larger than this are spread over frames
 // A picture's canvas covers `box` (piece coordinates): the whole piece plus margin, a given rectangle, or 'painted' for just what gets drawn
-export function piece(slot, key, w, h, x, y, depth, fast, paint, box: any = null) {
+export function piece(slot, key, w, h, x, y, depth, fast, paint, box: any = null, turn = false) {
   const old = pieces.get(slot), job = pending.get(slot);
   if (old && old.key === key && (fast || !old.fast)) { cancel(slot); old.img.setPosition(x + old.dx, y + old.dy).setDepth(depth); return; }
   if (job && job.key === key && !fast) { Object.assign(job, { x, y, depth }); return; }
   cancel(slot);
+  // Water dressing is many small paintings. Done all at once they freeze the screen, so each waits its turn
+  if (box === 'painted' && !fast && !turn) {
+    pending.set(slot, { slot, key, x, y, depth, whole: job => piece(slot, key, w, h, job.x, job.y, job.depth, fast, paint, box, true) });
+    return;
+  }
   const full = w + MARGIN * 2, tall = h + MARGIN * 2, res = Math.min(fast ? 0.7 : 1.5, (fast ? 1600 : 4000) / Math.max(full, tall));
   if (box === 'painted') box = paintedArea(w, h, paint);
   box = evenBox(box || { x0: -MARGIN, y0: -MARGIN, x1: w + MARGIN, y1: h + MARGIN });
@@ -93,13 +98,20 @@ export function cancel(slot) {
   if (!job) return;
   pending.delete(slot);
 }
-// Called every frame: carry on with one unfinished piece
+// Set while land that a hill will cover is still showing, waiting for that hill to be painted
+let held = false;
+export const SLICE_MS = 8;
+// Called every frame: carry on with unfinished pieces for a few milliseconds
 export function finishPieces() {
-  const job = pending.values().next().value;
-  if (!job || !job.step()) return;
-  pending.delete(job.slot);
-  show(job);
-  if (!pending.size) { paintedFrom = ''; draw(); } // now the land it covers can go
+  const until = performance.now() + SLICE_MS;
+  while (pending.size) {
+    const job = pending.values().next().value;
+    if (job.whole) { pending.delete(job.slot); job.whole(job); }
+    else if (job.step()) { pending.delete(job.slot); show(job); }
+    else return; // a big one, carried on next frame
+    if (!pending.size && held) { paintedFrom = ''; draw(); } // now the land it covers can go
+    if (performance.now() >= until) return;
+  }
 }
 export function drop(img) {
   if (!img.scene) return;
@@ -152,6 +164,7 @@ export function drawGround() {
   const at = (x, z) => heights.get(x + ',' + z) || 0;
   const landAt = (x, z) => +rects.some(r => (r.type === 'land' || r.type === 'gen') && covers(r, x, z));
   const fast = !!app.preview, look = JSON.stringify([app.world.tinted, EDGE]), used = new Set();
+  held = false;
   let depth = 1;
   const add = (it, key, paint, w = it.w * T, h = it.d * T, z = depth++) => {
     used.add(it.id);
@@ -177,6 +190,7 @@ export function drawGround() {
       const slot = 'land:' + r.id + ':' + block.name;
       // While a hill is still being painted the old one is on screen, so nothing under it goes yet
       if (block.hidden && !(pending.size && pieces.has(slot))) continue;
+      held ||= block.hidden;
       used.add(slot);
       const paint = canGpu() ? { gpu: (name, box, res) => gpuLandBlock(name, box, res, r, front, block) } : c => paintLandBlock(c, r, front, block);
       piece(slot, key, block.w, block.h, r.x * T + block.x, r.z * T + block.y, z, fast, paint,

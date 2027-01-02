@@ -147,38 +147,80 @@ export function streamLine(path, at, seed) {
   return { pts, cuts, length: s };
 }
 
-// How far in from the bank every point of the water is, with the distance run along the current there
-export function waterField(pools, lines) {
-  const cell = WATER.cell, size = WATER.chunk / cell, chunks = new Map();
-  const chunk = (cx, cy) => chunks.get(cx + ',' + cy) || chunks.set(cx + ',' + cy, {
-    cx, cy, d: new Float32Array(size * size).fill(-99), f: new Float32Array(size * size).fill(14), u: new Float32Array(size * size), v: new Float32Array(size * size)
-  }).get(cx + ',' + cy);
-  const put = (i, j, d, u, v, f) => {
-    const c = chunk(Math.floor(i / size), Math.floor(j / size)), k = ((j % size + size) % size) * size + ((i % size + size) % size);
-    if (d > c.d[k]) { c.d[k] = d; c.u[k] = u; c.v[k] = v; c.f[k] = f; }
+// Squares of the field from the last call, by what they were worked out from
+let fieldMemo = new Map();
+
+// Which ponds and stream points reach into each square
+function reaching(pools, lines) {
+  const cell = WATER.cell, size = WATER.chunk / cell, squares = new Map();
+  const add = (x0, y0, x1, y1, item) => {
+    for (let cy = Math.floor(Math.floor(y0 / cell) / size); cy <= Math.floor(Math.floor(y1 / cell) / size); cy++)
+      for (let cx = Math.floor(Math.floor(x0 / cell) / size); cx <= Math.floor(Math.floor(x1 / cell) / size); cx++) {
+        const id = cx + ',' + cy;
+        (squares.get(id) || squares.set(id, { cx, cy, items: [] }).get(id)).items.push(item);
+      }
+  };
+  let order = 0;
+  for (const pool of pools) {
+    const { it, shape, key } = pool, x = it.x * T, y = it.z * T;
+    add(x - 16, y - 16, x + shape.w + 16, y + shape.h + 16, { pool, order: order++, sig: [it.id, it.x, it.z, key] });
+  }
+  for (const line of lines) for (const p of line.pts) add(p.x - p.half - 36, p.y - p.half - 36, p.x + p.half + 36, p.y + p.half + 36,
+    { p, order: order++, sig: [p.x, p.y, p.s, p.half, p.ease, p.turn, p.nx, p.ny] });
+  return squares;
+}
+
+// One square of the field. `first` remembers which item wet it first, and where: the dressing depends on that order
+function fieldSquare(cx, cy, items) {
+  const cell = WATER.cell, size = WATER.chunk / cell, i0 = cx * size, j0 = cy * size, i1 = i0 + size - 1, j1 = j0 + size - 1;
+  let square = null, first = null;
+  const put = (k, i, j, d, u, v, f) => {
+    if (!square) {
+      square = { cx, cy, d: new Float32Array(size * size).fill(-99), f: new Float32Array(size * size).fill(14), u: new Float32Array(size * size), v: new Float32Array(size * size) };
+      first = [k, j, i];
+    }
+    const at = (j - j0) * size + i - i0;
+    if (d > square.d[at]) { square.d[at] = d; square.u[at] = u; square.v[at] = v; square.f[at] = f; }
   };
   const ragged = (x, y) => (fbm(x / 17, y / 17, 311) - 0.5) * 9;
-  for (const { it, shape } of pools) {
-    const ox = it.x * T, oy = it.z * T, scale = Math.min(shape.w, shape.h) * 0.43;
-    for (let j = Math.floor((oy - 16) / cell); j <= (oy + shape.h + 16) / cell; j++)
-      for (let i = Math.floor((ox - 16) / cell); i <= (ox + shape.w + 16) / cell; i++) {
-        const x = i * cell, y = j * cell;
-        if (!shape.inside(x - ox, y - oy)) continue;
-        const shelf = 13 + valueNoise(x / 33, y / 33, 370) * 9, d = (1 - shape.reach(x - ox, y - oy)) * scale + shelf * 0.45;
-        if (d > -10) put(i, j, d, x, y, shelf);
-      }
-  }
-  for (const line of lines) for (const p of line.pts) {
+  items.forEach(({ pool, p }, k) => {
+    if (pool) {
+      const { it, shape } = pool, ox = it.x * T, oy = it.z * T, scale = Math.min(shape.w, shape.h) * 0.43;
+      for (let j = Math.max(j0, Math.floor((oy - 16) / cell)); j <= Math.min(j1, (oy + shape.h + 16) / cell); j++)
+        for (let i = Math.max(i0, Math.floor((ox - 16) / cell)); i <= Math.min(i1, (ox + shape.w + 16) / cell); i++) {
+          const x = i * cell, y = j * cell;
+          if (!shape.inside(x - ox, y - oy)) continue;
+          const shelf = 13 + valueNoise(x / 33, y / 33, 370) * 9, d = (1 - shape.reach(x - ox, y - oy)) * scale + shelf * 0.45;
+          if (d > -10) put(k, i, j, d, x, y, shelf);
+        }
+      return;
+    }
     const far = p.half + 36;
-    for (let j = Math.ceil((p.y - far) / cell); j * cell <= p.y + far; j++)
-      for (let i = Math.ceil((p.x - far) / cell); i * cell <= p.x + far; i++) {
+    for (let j = Math.max(j0, Math.ceil((p.y - far) / cell)); j <= j1 && j * cell <= p.y + far; j++)
+      for (let i = Math.max(i0, Math.ceil((p.x - far) / cell)); i <= i1 && i * cell <= p.x + far; i++) {
         const dx = i * cell - p.x, dy = j * cell - p.y, across = dx * p.nx + dy * p.ny;
         // slow water on the inside of a bend lays down a wider shelf; a cut through a ledge stays steep
         const shelf = (9 + valueNoise(i * cell / 33, j * cell / 33, 370) * 7 + (across * p.turn > 0 ? Math.min(1, Math.abs(p.turn)) * 9 : 0)) * p.ease;
         const d = p.half + shelf - Math.hypot(dx, dy) + ragged(i * cell, j * cell) * 0.7;
-        if (d > -10) put(i, j, d, p.s + dx * p.ny - dy * p.nx, across, shelf);
+        if (d > -10) put(k, i, j, d, p.s + dx * p.ny - dy * p.nx, across, shelf);
       }
+  });
+  return { square, first };
+}
+
+// How far in from the bank every point of the water is, with the distance run along the current there.
+// Only squares whose ponds or streams changed are worked out again
+export function waterField(pools, lines) {
+  const cell = WATER.cell, size = WATER.chunk / cell, memo = new Map(), made = [];
+  for (const [id, { cx, cy, items }] of reaching(pools, lines)) {
+    const sig = items.map(i => i.sig.join()).join(';'), old = fieldMemo.get(id);
+    const kept = old && old.sig === sig ? old : { sig, ...fieldSquare(cx, cy, items) };
+    memo.set(id, kept);
+    if (kept.square) made.push({ id, square: kept.square, order: items[kept.first[0]].order, j: kept.first[1], i: kept.first[2] });
   }
+  fieldMemo = memo; // holds only the squares of the water there is now
+  made.sort((a, b) => a.order - b.order || a.j - b.j || a.i - b.i);
+  const chunks = new Map(made.map(m => [m.id, m.square]));
   const sample = (x, y) => {
     const i = Math.floor(x / cell), j = Math.floor(y / cell), c = chunks.get(Math.floor(i / size) + ',' + Math.floor(j / size));
     return c ? c.d[((j % size + size) % size) * size + ((i % size + size) % size)] : -99;
