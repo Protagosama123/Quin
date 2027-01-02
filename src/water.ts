@@ -230,7 +230,16 @@ function fieldSquare(cx, cy, items) {
     const at = (j - j0) * size + i - i0;
     if (d > square.d[at]) { square.d[at] = d; square.u[at] = u; square.v[at] = v; square.f[at] = f; }
   };
-  const ragged = (x, y) => (fbm(x / 17, y / 17, 311) - 0.5) * 9;
+  // Both depend only on the spot, and many points of a stream reach the same one: worked out once each
+  const rag = new Float64Array(size * size).fill(NaN), wide = new Float64Array(size * size);
+  const noiseAt = (i, j) => {
+    const at = (j - j0) * size + i - i0;
+    if (Number.isNaN(rag[at])) {
+      rag[at] = (fbm(i * cell / 17, j * cell / 17, 311) - 0.5) * 9;
+      wide[at] = valueNoise(i * cell / 33, j * cell / 33, 370) * 7;
+    }
+    return at;
+  };
   items.forEach(({ pool, p }, k) => {
     if (pool) {
       const { it, shape } = pool, ox = it.x * T, oy = it.z * T, scale = Math.min(shape.w, shape.h) * 0.43;
@@ -247,9 +256,10 @@ function fieldSquare(cx, cy, items) {
     for (let j = Math.max(j0, Math.ceil((p.y - far) / cell)); j <= j1 && j * cell <= p.y + far; j++)
       for (let i = Math.max(i0, Math.ceil((p.x - far) / cell)); i <= i1 && i * cell <= p.x + far; i++) {
         const dx = i * cell - p.x, dy = j * cell - p.y, across = dx * p.nx + dy * p.ny;
+        const n = noiseAt(i, j);
         // slow water on the inside of a bend lays down a wider shelf; a cut through a ledge stays steep
-        const shelf = (9 + valueNoise(i * cell / 33, j * cell / 33, 370) * 7 + (across * p.turn > 0 ? Math.min(1, Math.abs(p.turn)) * 9 : 0)) * p.ease;
-        const d = p.half + shelf - Math.hypot(dx, dy) + ragged(i * cell, j * cell) * 0.7;
+        const shelf = (9 + wide[n] + (across * p.turn > 0 ? Math.min(1, Math.abs(p.turn)) * 9 : 0)) * p.ease;
+        const d = p.half + shelf - Math.hypot(dx, dy) + rag[n] * 0.7;
         if (d > -10) put(k, i, j, d, p.s + dx * p.ny - dy * p.nx, across, shelf);
       }
   });
@@ -277,11 +287,7 @@ export function waterField(pools, lines) {
     const i = Math.floor(x / cell), j = Math.floor(y / cell), c = chunks.get(Math.floor(i / size) + ',' + Math.floor(j / size));
     return c ? c.f[((j % size + size) % size) * size + ((i % size + size) % size)] : 14;
   };
-  const cellAt = (x, y) => {
-    const i = Math.floor(x / cell), j = Math.floor(y / cell), c = chunks.get(Math.floor(i / size) + ',' + Math.floor(j / size));
-    return c ? { c, k: ((j % size + size) % size) * size + ((i % size + size) % size) } : null;
-  };
-  return { chunks, sample, flat, cellAt };
+  return { chunks, sample, flat };
 }
 
 // A boulder like the big ones, shrunk to stream size
@@ -503,9 +509,12 @@ export function scrapChunk({ sheet, still }) {
 
 // Everything one chunk of water is painted from: equal keys paint the same picture
 export function chunkKey(look, { chunk, grid, silt, sunk, dry, tufts }) {
-  let h = 2166136261;
-  for (const field of [grid.d, grid.f, grid.u, grid.v]) for (const word of new Uint32Array(field.buffer)) h = Math.imul(h ^ word, 16777619);
-  return [chunk.cx, chunk.cy, h >>> 0, look, JSON.stringify([silt, sunk, dry, tufts])].join('|');
+  if (grid.hash === undefined) { // a kept grid has not changed, so neither has its hash
+    let h = 2166136261;
+    for (const field of [grid.d, grid.f, grid.u, grid.v]) for (const word of new Uint32Array(field.buffer)) h = Math.imul(h ^ word, 16777619);
+    grid.hash = h >>> 0;
+  }
+  return [chunk.cx, chunk.cy, grid.hash, look, JSON.stringify([silt, sunk, dry, tufts])].join('|');
 }
 
 // Works out the ponds and streams; the tiles they cover are what trees and houses keep clear of
@@ -527,24 +536,39 @@ export function planWater(pools, at, bare, look) {
   return { key, lines, wet };
 }
 
+// The numbers one square is drawn from: its own cells and a rim borrowed from the squares round it.
+// Kept while all nine are the same objects, which waterField promises for squares nothing changed in
+export function squareGrid(chunk, chunks, memo, kept) {
+  const cell = WATER.cell, size = WATER.chunk / cell, G = size + 5, id = chunk.cx + ',' + chunk.cy, round = [];
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) round.push(chunks.get((chunk.cx + dx) + ',' + (chunk.cy + dy)));
+  const old = memo.get(id);
+  if (old && old.round.every((q, n) => q === round[n])) { kept.set(id, old); return old.grid; }
+  const grid = { size: G, d: new Float32Array(G * G), f: new Float32Array(G * G), u: new Float32Array(G * G), v: new Float32Array(G * G) };
+  for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+    const ci = i - 2, cj = j - 2, a = Math.floor(ci / size), b = Math.floor(cj / size), c = round[(b + 1) * 3 + a + 1];
+    const from = (cj - b * size) * size + ci - a * size, k = j * G + i, wet = c && c.d[from] > -99;
+    grid.d[k] = c ? c.d[from] : -99;
+    grid.f[k] = c ? c.f[from] : 14;
+    grid.u[k] = wet ? c.u[from] : chunk.cx * WATER.chunk + ci * cell;
+    grid.v[k] = wet ? c.v[from] : chunk.cy * WATER.chunk + cj * cell;
+  }
+  kept.set(id, { round, grid });
+  return grid;
+}
+let gridMemo = new Map();
+
 export function waterSystem(pools, plan, at, fast, used, look) {
   const mode = look + (shaderWater.on ? 'shader' : '');
   if (water.key !== mode + plan.key && !fast) {
     const field = waterField(pools, plan.lines), dressing = waterDressing(field, plan.lines, at), span = WATER.chunk;
+    const kept = new Map(); // only the squares there are now
     const parts = [...field.chunks.values()].map(chunk => {
       const home = s => Math.floor(s.x / span) === chunk.cx && Math.floor(s.y / span) === chunk.cy;
-      const ox = chunk.cx * span, oy = chunk.cy * span, cell = WATER.cell, G = span / cell + 5;
-      const grid = { size: G, d: new Float32Array(G * G), f: new Float32Array(G * G), u: new Float32Array(G * G), v: new Float32Array(G * G) };
-      for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
-        const x = ox + (i - 2) * cell, y = oy + (j - 2) * cell, k = j * G + i, at = field.cellAt(x, y);
-        grid.d[k] = at ? at.c.d[at.k] : -99;
-        grid.f[k] = at ? at.c.f[at.k] : 14;
-        grid.u[k] = at && at.c.d[at.k] > -99 ? at.c.u[at.k] : x;
-        grid.v[k] = at && at.c.d[at.k] > -99 ? at.c.v[at.k] : y;
-      }
+      const ox = chunk.cx * span, oy = chunk.cy * span, grid = squareGrid(chunk, field.chunks, gridMemo, kept);
       const near = q => q.x > ox - 30 && q.x < ox + span + 30 && q.y > oy - 30 && q.y < oy + span + 30;
       return { chunk, grid, silt: dressing.silt.filter(near), sunk: dressing.sunk.filter(home), dry: dressing.dry.filter(home), tufts: dressing.tufts.filter(home), stones: dressing.dry };
     });
+    gridMemo = kept;
     // Only chunks that changed are painted again; an edit to one pond leaves the others alone
     const old = new Map(water.sheets.map(w => [w.part.key, w]));
     const sheets = parts.map((made: any) => {

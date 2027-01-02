@@ -46,6 +46,15 @@ const kept = load().run(`
   JSON.stringify([first === far, moved === first, JSON.stringify(moved) === JSON.stringify(streamPaths(it, at, bare, ways))])`);
 assert.strictEqual(kept, '[true,false,true]');
 
+// A water square borrows its rim from its neighbours, and is rebuilt only when one of them changes
+assert.strictEqual(load().run(`
+  const size = WATER.chunk / WATER.cell, square = n => ({ cx: n, cy: 0, d: new Float32Array(size * size).fill(n + 1), f: new Float32Array(size * size), u: new Float32Array(size * size), v: new Float32Array(size * size) });
+  const chunks = new Map([['0,0', square(0)], ['1,0', square(1)]]), memo = new Map();
+  const first = squareGrid(chunks.get('0,0'), chunks, new Map(), memo), same = squareGrid(chunks.get('0,0'), chunks, memo, new Map());
+  chunks.set('1,0', square(1));
+  JSON.stringify([first.d[2 * first.size + 2], first.d[2 * first.size + size + 2], first.d[0], first === same, squareGrid(chunks.get('0,0'), chunks, memo, new Map()) === first])`),
+  '[1,2,-99,true,false]');
+
 // A save that cannot be read is copied aside before anything can write over it
 const KEY = load().run('KEY');
 for (const bad of ['{not json', '{"items":[{"type":"nope"}]}']) {
