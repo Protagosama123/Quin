@@ -51,8 +51,8 @@ input,textarea{font:inherit;width:100%;padding:5px 8px;border:1px solid #d4d4d8;
 #msg.off{opacity:0}
 #sky{margin-top:16px;padding-top:12px;border-top:1px solid #e4e4e7}
 #sky[hidden]{display:none}
-#daylength,#rainmode{margin:4px 0 0;flex-wrap:wrap}
-#daylength button,#rainmode button{width:auto;height:auto;padding:4px 8px}
+#daylength,#rainmode,#watermode div{margin:4px 0 0;flex-wrap:wrap}
+#daylength button,#rainmode button,#watermode button{width:auto;height:auto;padding:4px 8px}
 #clock{font-variant-numeric:tabular-nums}
 body.playing aside.right{opacity:1;pointer-events:auto}
 body.playing #details{opacity:.35;pointer-events:none}
@@ -84,6 +84,7 @@ body.chara #tools{display:none}
   <h2 style="margin-top:16px">Rain: <span id="rainnow">Paused</span></h2>
   <button id="rainrun">Play rain</button>
   <div id="rainmode" class="shades"><button data-m="auto" class="on">Auto</button><button data-m="light">Light</button><button data-m="medium">Medium</button><button data-m="heavy">Heavy</button></div>
+  <div id="watermode" hidden><h2 style="margin-top:16px">Water (test)</h2><div class="shades"><button data-shader="" class="on">Painted</button><button data-shader="1">Shader</button></div></div>
 </div></aside>
 <dialog id="dlg">
   <p class="hint">This is your village as text. Copy it to back it up, or paste a saved one and press Load.</p>

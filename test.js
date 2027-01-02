@@ -59,4 +59,31 @@ walk.run("world.items.push({ id: 2, type: 'path', x: 5, z: 5 })");
 assert.strictEqual(walk.run('canStand(5, 5)'), true);
 walk.run('world.items.pop(); player = { x: 5, z: 5 }');
 assert.strictEqual(walk.run('canStand(6, 5)'), true);
+// Water chunks are reused only when they would paint the same
+const keys = load().run(`(() => {
+  const make = () => ({ chunk: { cx: 0, cy: 1 }, grid: { d: new Float32Array(4), f: new Float32Array(4), u: new Float32Array(4), v: new Float32Array(4) }, silt: [], sunk: [], dry: [], tufts: [] });
+  const a = make(), b = make(), c = make(), d = make();
+  c.grid.d[3] = 1; d.dry.push({ x: 1 });
+  return [a, b, c, d].map(p => chunkKey('look', p));
+})()`);
+assert.strictEqual(keys[0], keys[1]);
+assert.strictEqual(new Set(keys).size, 3);
+// A recorded painting replayed in slices makes the same calls in the same order
+const spread = load().run(`(() => {
+  const paint = c => { c.fillStyle = 'a'; for (let i = 0; i < 1000; i++) c.lineTo(i, i); c.fillStyle = 'b'; c.fill(); };
+  const log = [], canvas = new Proxy({}, { get: (_, n) => (...a) => n === 'getImageData' || log.push(n + a), set: (_, n, v) => { log.push(n + '=' + v); return true; } });
+  const direct = (paint(canvas), log.splice(0));
+  let clock = 0, steps = 0;
+  const step = replay(canvas, record(paint), () => (clock += 5));
+  while (!step()) steps++;
+  return { same: JSON.stringify(log) === JSON.stringify(direct), steps };
+})()`);
+assert.ok(spread.same);
+assert.ok(spread.steps > 0);
+// The shader reads back from the packed picture the depth and distance that went in
+const packed = load().run(`packGrid({ size: 2, d: [-99, 0, 12.34, 60], f: [14, 14, 14, 14], u: [-500.25, 0, 1, 3000], v: [1, 2, 3, 4] })`);
+const read = i => (packed[i * 4] * 256 + packed[i * 4 + 1]) - 32768;
+assert.strictEqual(read(2) / 100, 12.34);
+assert.strictEqual(read(4) / 4, -500.25);
+assert.strictEqual(packed[3], 255);
 console.log('all tests passed');

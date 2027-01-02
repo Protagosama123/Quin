@@ -1,3 +1,4 @@
+import { shaderWater, shadedChunk, flowShaded } from './shader';
 import { T, clamp, shown, covers } from './world';
 import { fbm, hash, valueNoise, generated } from './terrain';
 import { paintRock, stroke, ink, greyed, paintBoulder } from './paint';
@@ -404,13 +405,17 @@ export function drawWater(w, t) {
 }
 
 export let water = { key: '', sheets: [], parts: [] };
-export function scrapWater() {
-  for (const { sheet, still } of water.sheets) {
-    sheet.img.destroy();
-    for (const n of sheet.names) app.scene.textures.remove(n);
-    for (const t of still) { t.img.destroy(); app.scene.textures.remove(t.name); }
-  }
-  water.sheets = [];
+export function scrapChunk({ sheet, still }) {
+  sheet.img.destroy();
+  for (const n of sheet.names) app.scene.textures.remove(n);
+  for (const t of still) { t.img.destroy(); app.scene.textures.remove(t.name); }
+}
+
+// Everything one chunk of water is painted from: equal keys paint the same picture
+export function chunkKey(look, { chunk, grid, silt, sunk, dry, tufts }) {
+  let h = 2166136261;
+  for (const field of [grid.d, grid.f, grid.u, grid.v]) for (const word of new Uint32Array(field.buffer)) h = Math.imul(h ^ word, 16777619);
+  return [chunk.cx, chunk.cy, h >>> 0, look, JSON.stringify([silt, sunk, dry, tufts])].join('|');
 }
 
 // Works out the ponds and streams; the tiles they cover are what trees and houses keep clear of
@@ -433,9 +438,9 @@ export function planWater(pools, at, bare, look) {
   return { key, lines, wet };
 }
 
-export function waterSystem(pools, plan, at, fast, used) {
-  if (water.key !== plan.key && !fast) {
-    scrapWater();
+export function waterSystem(pools, plan, at, fast, used, look) {
+  const mode = look + (shaderWater.on ? 'shader' : '');
+  if (water.key !== mode + plan.key && !fast) {
     const field = waterField(pools, plan.lines), dressing = waterDressing(field, plan.lines, at), span = WATER.chunk;
     const parts = [...field.chunks.values()].map(chunk => {
       const home = s => Math.floor(s.x / span) === chunk.cx && Math.floor(s.y / span) === chunk.cy;
@@ -451,27 +456,39 @@ export function waterSystem(pools, plan, at, fast, used) {
       const near = q => q.x > ox - 30 && q.x < ox + span + 30 && q.y > oy - 30 && q.y < oy + span + 30;
       return { chunk, grid, silt: dressing.silt.filter(near), sunk: dressing.sunk.filter(home), dry: dressing.dry.filter(home), tufts: dressing.tufts.filter(home), stones: dressing.dry };
     });
-    water = { key: plan.key, parts, sheets: parts.map(part => {
+    // Only chunks that changed are painted again; an edit to one pond leaves the others alone
+    const old = new Map(water.sheets.map(w => [w.part.key, w]));
+    const sheets = parts.map((made: any) => {
+      const part = { ...made, key: chunkKey(mode, made) }, kept = old.get(part.key);
+      if (kept) { old.delete(part.key); return { ...kept, part }; }
       const ox = part.chunk.cx * span, oy = part.chunk.cy * span;
+      if (shaderWater.on) return { part, still: [], sheet: shadedChunk(part, ox, oy) };
       const still = [waterTile(ox, oy, 5000, (c, wide) => paintWaterBed(c, wide, part, ox, oy)), waterTile(ox, oy, 5000.2, (c, wide) => paintWaterTint(c, wide, part, ox, oy))];
       return { part, still, sheet: waterSheet(part, ox, oy) };
-    }) };
+    });
+    old.forEach(scrapChunk);
+    water = { key: mode + plan.key, parts: sheets.map(w => w.part), sheets };
   }
   for (const part of water.parts) {
     const ox = part.chunk.cx * WATER.chunk, oy = part.chunk.cy * WATER.chunk, id = part.chunk.cx + ',' + part.chunk.cy;
     for (const [name, depth, paint] of [['stones', 5000.1, paintWaterStones], ['deco', 5000.5, paintWaterDeco], ['bank', 5000.6, paintWaterBank]] as [string, number, Function][]) {
       used.add(name + ':' + id);
-      piece(name + ':' + id, water.key, WATER.chunk, WATER.chunk, ox, oy, depth, fast, c => paint(c, part, ox, oy));
+      piece(name + ':' + id, part.key, WATER.chunk, WATER.chunk, ox, oy, depth, fast, c => paint(c, part, ox, oy));
     }
   }
   app.reflectStale = true;
 }
 
 export function flowWater(t) {
+  shaderWater.time = t;
   const view = app.scene.cameras && app.scene.cameras.main.worldView;
   let painted = 0;
   for (const { part, sheet: w } of water.sheets) {
     if (app.reflectStale) w.stale = true;
+    if ((w as any).shaded) {
+      if (w.stale && painted < 4) { flowShaded(w, part.stones); w.stale = false; painted++; }
+      continue;
+    }
     if (t < w.due || (view && (w.x > view.right || w.x + w.W < view.x || w.y > view.bottom || w.y + w.H < view.y))) continue;
     if (w.stale && painted < 4) { mirrorWater(w, part.stones); w.stale = false; painted++; }
     w.due = t + 1 / WATER.fps;
