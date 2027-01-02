@@ -308,22 +308,33 @@ export function paintMound(c, r, tier) {
   paintTier(c, [{ base, top }], 2 + tier % 2 + 1, r.id);
 }
 
-// Flat ground: an underpainted sheet with ragged, brushed edges and a stone lip at the front
-export function paintLand(c, r, front, keep?) {
-  const w = r.w * T, h = r.d * T, edge = [];
+// The ragged outline of a piece of land; `sides` says where its top, right, bottom and left end in `pts`
+export function landEdge(r) {
+  const w = r.w * T, h = r.d * T, pts = [], sides = [];
   const side = (ax, ay, bx, by, k) => {
     const n = Math.max(1, Math.round(Math.hypot(bx - ax, by - ay) / 24));
     for (let i = 0; i < n; i++) {
       const t = i / n, j = i ? (hash(i, k, r.id) - 0.5) * 7 : 0;
-      edge.push({ x: ax + (bx - ax) * t + (ay === by ? 0 : j), y: ay + (by - ay) * t + (ay === by ? j : 0) });
+      pts.push({ x: ax + (bx - ax) * t + (ay === by ? 0 : j), y: ay + (by - ay) * t + (ay === by ? j : 0) });
     }
+    sides.push(pts.length);
   };
   side(0, 0, w, 0, 1); side(w, 0, w, h, 2); side(w, h, 0, h, 3); side(0, h, 0, 0, 4);
+  return { pts, sides };
+}
+
+// Flat ground: an underpainted sheet with ragged, brushed edges and a stone lip at the front
+export function paintLand(c, r, front, keep?) {
+  const w = r.w * T, h = r.d * T, edge = landEdge(r).pts;
   fillShapes(c, [edge], ink('g2'));
   clipped(c, [edge], () => grassField(c, 0, 0, w, h, 2, 11, keep));
   resample(edge, edge, 14).forEach((q, i) => stroke(c, q.top.x, q.top.y, Math.atan2(q.nx, -q.ny), 24, 7, ink(i % 3 ? 'g1' : 'g2'), i));
-  // The front lip is a low cliff: one open run of wall per unbroken stretch of front tiles
-  const runs = [];
+  paintFront(c, r, front);
+}
+
+// The front lip is a low cliff: one open run of wall per unbroken stretch of front tiles
+export function paintFront(c, r, front) {
+  const h = r.d * T, runs = [];
   for (const x of front) {
     const run = runs[runs.length - 1];
     if (run && run[1] === x) run[1] = x + 1; else runs.push([x, x + 1]);

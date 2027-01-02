@@ -6,6 +6,7 @@ import { paintLand, paintMound, paintHills, paintField, paintBoulder, paintSteps
 import { hillPonds, pondTiles, drawTrees } from './sky';
 import { pondShape, planWater, waterSystem } from './water';
 import { settle } from './houses';
+import { canGpu, gpuLandBlock } from './gpu';
 import { canopy, shape, cottage, block, hue, view, box, bounds } from './draw';
 
 // ---------- painted pieces: each thing is painted once onto its own canvas, then only moved ----------
@@ -23,6 +24,14 @@ export function piece(slot, key, w, h, x, y, depth, fast, paint, box: any = null
   if (box === 'painted') box = paintedArea(w, h, paint);
   box = evenBox(box || { x0: -MARGIN, y0: -MARGIN, x1: w + MARGIN, y1: h + MARGIN });
   const name = 'piece' + app.paintCount++;
+  if (paint.gpu) {
+    // Painted straight into a texture on the card. A repaint still waits its turn, one piece a frame
+    const next = { slot, key, name, canvas: null, x, y, depth, fast, res, left: box.x0 + MARGIN, top: box.y0 + MARGIN, step: () => (paint.gpu(name, box, res), true) };
+    if (old && !fast) { pending.set(slot, next); return; }
+    next.step();
+    show(next);
+    return;
+  }
   const wide = Math.ceil((box.x1 - box.x0) * res), high = Math.ceil((box.y1 - box.y0) * res);
   // Ground is painted on the CPU: it traces thousands of small strokes faster than a modest graphics chip does.
   // The canvas is our own, and Phaser gets it once painted
@@ -70,7 +79,7 @@ export function evenBox({ x0, y0, x1, y1 }) {
 }
 export function show({ slot, key, name, canvas, x, y, depth, fast, res, left = 0, top = 0 }) {
   const old = pieces.get(slot);
-  app.scene.textures.addImage(name, canvas); // uploads it to the card
+  if (canvas) app.scene.textures.addImage(name, canvas); // uploads it to the card; one painted there is already in place
   const dx = left - MARGIN, dy = top - MARGIN, img = app.scene.add.image(x + dx, y + dy, name).setOrigin(0).setScale(1 / res).setDepth(depth);
   pieces.set(slot, { key, img, fast, dx, dy });
   if (!old) return;
@@ -167,7 +176,8 @@ export function drawGround() {
       // While a hill is still being painted the old one is on screen, so nothing under it goes yet
       if (block.hidden && !(pending.size && pieces.has(slot))) continue;
       used.add(slot);
-      piece(slot, key, block.w, block.h, r.x * T + block.x, r.z * T + block.y, z, fast, c => paintLandBlock(c, r, front, block),
+      const paint = canGpu() ? { gpu: (name, box, res) => gpuLandBlock(name, box, res, r, front, block) } : c => paintLandBlock(c, r, front, block);
+      piece(slot, key, block.w, block.h, r.x * T + block.x, r.z * T + block.y, z, fast, paint,
         { x0: block.clip.x0 - block.x, y0: block.clip.y0 - block.y, x1: block.clip.x1 - block.x, y1: block.clip.y1 - block.y });
     }
   }
@@ -210,6 +220,13 @@ export function drawGround() {
   for (const slot of pending.keys()) if (!used.has(slot)) cancel(slot);
   drawTrees(fast, at);
   paintedFrom = state;
+}
+
+// The card can be reset (driver crash, long sleep). What was painted straight onto it is gone then
+export function repaintAll() {
+  for (const p of pieces.values()) p.key = '';
+  paintedFrom = '';
+  draw();
 }
 
 // Bare cream paper behind everything, with a little grain

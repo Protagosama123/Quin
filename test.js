@@ -106,4 +106,7 @@ const map = load().run(`(() => {
 assert.strictEqual(map, '[1,0,true,0,true,true,false,false]');
 // A drag works nothing out and repaints nothing: the ground waits for the release
 assert.ok(load().run(`(() => { const before = paintedFrom; app.preview = app.world.items.map(i => ({ ...i, x: i.x + 1 })); drawGround(); return paintedFrom === before; })()`));
+// The GPU eraser cuts the land's outline by side, so each side must end where it says
+const lip = load().run(`(() => { const { pts, sides } = landEdge({ w: 5, d: 3, id: 1 }); return JSON.stringify([sides[3] === pts.length, pts[sides[0]], pts[sides[1]], pts[sides[2]]]); })()`);
+assert.strictEqual(lip, '[true,{"x":160,"y":0},{"x":160,"y":96},{"x":0,"y":96}]');
 console.log('all tests passed');
