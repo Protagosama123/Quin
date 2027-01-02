@@ -45,7 +45,8 @@ export const WATER = {
   mud: [[0, '#b9a345', 0.85], [0.2, '#f0d27c', 1], [0.6, '#ddb660', 1], [1.15, '#b99a58', 1], [1.9, '#8d8a5c', 1]],
   // the water by depth past the shelf lip in px: [from here on, colour, how much it hides]
   tint: [[-12, '#efd878', 0.14], [-5, '#c8d27c', 0.36], [2, '#86c9a0', 0.62], [9, '#58b4a8', 0.8], [22, '#3f97a0', 0.9]],
-  light: '#fff1b8' // the glints riding the current
+  light: '#fff1b8', // the glints riding the current
+  foam: '#fff6cf'
 };
 
 // The way from a pond down to the open land, one tile at a time. Water never climbs

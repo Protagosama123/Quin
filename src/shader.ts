@@ -53,6 +53,15 @@ float glint(float u, float v) {
   return clamp((n - 0.57) * 5.0, 0.0, 1.0) * 255.0;
 }
 ${bands('mud', WATER.mud)}${bands('tint', WATER.tint)}
+// a broken line lapping at the shore, and thin rings moving in from it. s is how far in from the shelf lip, in px
+// shortcut: the painted fallback has neither, add them there if a device without shaders matters
+vec4 foam(vec4 col, float s, float u, float v, vec2 world) {
+  float lap = sin(uTime * 1.7 + noise(world / 55.0) * 6.28) * 2.2;
+  float solid = abs(s + 3.0 - lap) < 1.5 && noise(vec2(u / 13.0, v / 7.0) + 9.0) > 0.3 ? 0.95 : 0.0;
+  float ring = (s - lap * 0.4) / 13.0 - uTime * 0.4;
+  if (s > 2.0 && s < 30.0 && fract(ring) < 0.13 && noise(vec2(u / 19.0, v / 9.0) + floor(ring) * 7.0) > 0.47) solid = max(solid, s < 16.0 ? 0.65 : 0.38);
+  return vec4(vec3(${vec(app.world.tinted ? WATER.foam : greyed(WATER.foam))}) * solid, solid) + col * (1.0 - solid);
+}
 void main() {
   vec2 local = vec2(outTexCoord.x, 1.0 - outTexCoord.y) * ${WATER.chunk.toFixed(1)}, world = uOrigin + local;
   vec2 g = local / ${WATER.cell.toFixed(1)} + 2.0, c = floor(g), t = g - c;
@@ -83,6 +92,7 @@ void main() {
     top = vec4(vec3(${vec(app.world.tinted ? WATER.light : greyed(WATER.light))}) * light, light) + top * (1.0 - light);
     col = top * mask + col * (1.0 - top.a * mask);
   }
+  if (d >= 3.0 && d - f > -14.0) col = foam(col, d - f + drag * 0.6, u, v, world);
   gl_FragColor = col;
 }`;
 
