@@ -149,11 +149,30 @@ export function streamLine(path, at, seed, mouth?) { // mouth: the point on anot
   return { pts, cuts, length: s };
 }
 
+// A river's route is kept until a tile it looked at changes: finding it again on every edit froze big maps
+const routes = new Map();
+export function keptPaths(it, at, bare, ways) {
+  const sig = [it.x, it.z, it.w, it.d, it.streams].join();
+  const code = (x, z) => at(x, z) * 8 + (bare.has(x + ',' + z) ? 4 : 0) + (ways.stair(x, z) ? 2 : 0) + (ways.trail(x, z) ? 1 : 0);
+  const old = routes.get(it.id);
+  if (old && old.sig === sig && old.seen.every(([x, z, was]) => code(x, z) === was)) return old.paths;
+  const seen = new Map(); // every tile the search asks about, it asks the height of first
+  const paths = streamPaths(it, (x, z) => {
+    const k = x * 65536 + z;
+    if (!seen.has(k)) seen.set(k, [x, z, code(x, z)]);
+    return at(x, z);
+  }, bare, ways);
+  routes.set(it.id, { sig, seen: [...seen.values()], paths });
+  return paths;
+}
+
 const JOIN_TILES = 3; // a river this close to running water flows into it
 
 // Oldest pond first, so it keeps its course; a later river that comes close joins it and stops there
 export function joinedStreams(pools, at, bare, ways) {
   const running = new Map(), lines = [];
+  const here = new Set(pools.map(p => p.it.id));
+  for (const id of routes.keys()) if (!here.has(id)) routes.delete(id); // one route per pond there is
   const near = p => {
     let best = null, far = Infinity;
     for (let dz = -JOIN_TILES; dz <= JOIN_TILES; dz++) for (let dx = -JOIN_TILES; dx <= JOIN_TILES; dx++) {
@@ -162,7 +181,7 @@ export function joinedStreams(pools, at, bare, ways) {
     }
     return best;
   };
-  for (const { it } of [...pools].sort((a, b) => a.it.id - b.it.id)) streamPaths(it, at, bare, ways).forEach((path, n) => {
+  for (const { it } of [...pools].sort((a, b) => a.it.id - b.it.id)) keptPaths(it, at, bare, ways).forEach((path, n) => {
     let mouth = null;
     const end = path.findIndex((p, i) => i > 4 && (mouth = near(p))); // not right at its own spring
     const line = streamLine(end < 0 ? path : path.slice(0, end + 1), at, it.id * 13 + n * 7, mouth);
@@ -492,12 +511,14 @@ export function chunkKey(look, { chunk, grid, silt, sunk, dry, tufts }) {
 // Works out the ponds and streams; the tiles they cover are what trees and houses keep clear of
 export function planWater(pools, at, bare, look) {
   const gens = shown().filter(i => i.type === 'gen');
-  const built = new Map(gens.map(g => [g, generated(g)])); // once a hill: these are asked tile by tile
-  const local = (x, z) => gens.filter(g => covers(g, x, z)).map(g => ({ g, made: built.get(g), i: x - g.x, j: z - g.z }));
-  const ways = {
-    stair: (x, z) => local(x, z).some(({ made, i, j }) => made.stairs.has(i + ',' + j)),
-    trail: (x, z) => local(x, z).some(({ g, made, i, j }) => made.dirt.includes(j * g.w + i))
-  };
+  // Listed once: these are asked tile by tile
+  const stairs = new Set(), trails = new Set();
+  for (const g of gens) {
+    const made = generated(g), add = (set, i, j) => { if (covers(g, g.x + i, g.z + j)) set.add((g.x + i) + ',' + (g.z + j)); };
+    for (const s of made.stairs) { const [i, j] = s.split(',').map(Number); add(stairs, i, j); }
+    for (const n of made.dirt) add(trails, n % g.w, Math.floor(n / g.w));
+  }
+  const ways = { stair: (x, z) => stairs.has(x + ',' + z), trail: (x, z) => trails.has(x + ',' + z) };
   const lines = joinedStreams(pools, at, bare, ways);
   const key = look + JSON.stringify([pools.map(p => p.key), lines.map(l => l.pts.filter((_, i) => i % 6 === 0).map(p => [Math.round(p.x), Math.round(p.y), Math.round(p.half)]))]);
   const wet = new Set();

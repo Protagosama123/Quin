@@ -37,6 +37,15 @@ const rivers = load().run(`
   JSON.stringify({ joined: all.filter(joins).length, oldestSame: JSON.stringify(all[0]) === JSON.stringify(alone[0]) })`);
 assert.ok(JSON.parse(rivers).joined > 0 && JSON.parse(rivers).oldestSame, rivers);
 
+// A kept river route is thrown away when a tile on it changes, and kept when one far off does
+const kept = load().run(`
+  const at = (x, z) => (x >= 0 && x < 60 && z >= 0 && z < 60 ? 1 : 0), ways = { stair: () => false, trail: () => false };
+  const it = { id: 1, x: 5, z: 5, w: 7, d: 5, streams: 1 };
+  const first = keptPaths(it, at, new Set(), ways), far = keptPaths(it, at, new Set(['500,500']), ways);
+  const mid = first[0][first[0].length >> 1], bare = new Set([mid.x + ',' + mid.z]), moved = keptPaths(it, at, bare, ways);
+  JSON.stringify([first === far, moved === first, JSON.stringify(moved) === JSON.stringify(streamPaths(it, at, bare, ways))])`);
+assert.strictEqual(kept, '[true,false,true]');
+
 // A save that cannot be read is copied aside before anything can write over it
 const KEY = load().run('KEY');
 for (const bad of ['{not json', '{"items":[{"type":"nope"}]}']) {

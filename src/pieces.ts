@@ -159,11 +159,11 @@ export function drawGround() {
     const extra = type === 'gen' && generated(r).extra; // once a hill, not once a tile: looking it up is slow
     for (let z = r.z; z < r.z + r.d; z++) for (let x = r.x; x < r.x + r.w; x++) {
       if (!covers(r, x, z)) continue;
-      const k = x + ',' + z;
+      const k = x * 65536 + z; // a number: text keys were a large part of every redraw
       heights.set(k, type === 'land' ? 1 : type === 'gen' ? 1 + extra[(z - r.z) * r.w + x - r.x] : (heights.get(k) || 0) + (r.h || 1));
     }
   }
-  const at = (x, z) => heights.get(x + ',' + z) || 0;
+  const at = (x, z) => heights.get(x * 65536 + z) || 0;
   const landAt = (x, z) => +rects.some(r => (r.type === 'land' || r.type === 'gen') && covers(r, x, z));
   const fast = !!app.preview, look = JSON.stringify([app.world.tinted, EDGE]), used = new Set();
   held = false;
