@@ -86,4 +86,27 @@ const read = i => (packed[i * 4] * 256 + packed[i * 4 + 1]) - 32768;
 assert.strictEqual(read(2) / 100, 12.34);
 assert.strictEqual(read(4) / 4, -500.25);
 assert.strictEqual(packed[3], 255);
+// Trimming keeps every painted pixel and drops the blank border
+const box = load().run(`(() => { const d = new Uint8Array(12 * 12 * 4); d[(4 * 12 + 5) * 4 + 3] = 9; d[(7 * 12 + 10) * 4 + 3] = 9;
+  return JSON.stringify([paintedBox(d, 12, 12), paintedBox(new Uint8Array(16), 2, 2)]); })()`);
+assert.strictEqual(box, '[{"x":3,"y":3,"w":9,"h":6},{"x":0,"y":0,"w":1,"h":1}]');
+// Only land blocks wholly under a hill, ring included, are left unpainted
+const blocks = load().run(`JSON.stringify(landBlocks({ x: 0, z: 0, w: 20, d: 20 }, (x, z) => x >= 2 && x < 18 && z >= 2 && z < 18).filter(b => b.hidden).map(b => b.name))`);
+assert.strictEqual(blocks, '["1,1"]');
+// A canvas is cut on even pixels, never tighter than what was asked for
+assert.strictEqual(load().run(`JSON.stringify(evenBox({ x0: -1, y0: 3, x1: 7.5, y1: 10 }))`), '{"x0":-2,"y0":2,"x1":8,"y1":10}');
+// Map distance: never at the fitted view, and water and wind wake only after the view stays close
+const map = load().run(`(() => {
+  let s = { mix: 0, calm: WAKE_S };
+  s = mapStep(s, true, 1); const out = [s.mix, s.calm];
+  s = mapStep(s, false, 0.1); out.push(s.calm < WAKE_S);
+  s = mapStep(s, false, 1); out.push(s.mix, s.calm === WAKE_S, isFar(0.3, 0.9), isFar(0.3, 0.3), isFar(0.5, 2));
+  return JSON.stringify(out);
+})()`);
+assert.strictEqual(map, '[1,0,true,0,true,true,false,false]');
+// A drag works nothing out and repaints nothing: the ground waits for the release
+assert.ok(load().run(`(() => { const before = paintedFrom; app.preview = app.world.items.map(i => ({ ...i, x: i.x + 1 })); drawGround(); return paintedFrom === before; })()`));
+// The GPU eraser cuts the land's outline by side, so each side must end where it says
+const lip = load().run(`(() => { const { pts, sides } = landEdge({ w: 5, d: 3, id: 1 }); return JSON.stringify([sides[3] === pts.length, pts[sides[0]], pts[sides[1]], pts[sides[2]]]); })()`);
+assert.strictEqual(lip, '[true,{"x":160,"y":0},{"x":160,"y":96},{"x":0,"y":96}]');
 console.log('all tests passed');

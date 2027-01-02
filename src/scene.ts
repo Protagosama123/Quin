@@ -1,31 +1,20 @@
 import { app } from './state';
 import { PALETTE } from './paint';
-import { makePaper, fit, drawThings, aim, finishPieces, repaint } from './pieces';
+import { makePaper, fit, drawThings, aim, finishPieces, repaintAll } from './pieces';
 import { HERO, walk, animateHero } from './play';
 import { wireCanvas } from './input';
 import { say, HELP } from './world';
 import { refresh } from './panels';
 import { skyPanel, blow, cycle, setHour, hour, pour, flow } from './sky';
 import { shaderWater, canShade } from './shader';
-
-// Painted or shader water, to compare them on the same pond
-export function waterSwitch() {
-  const box = document.getElementById('watermode'), buttons = [...document.querySelectorAll<any>('#watermode button')];
-  if (!box) return;
-  box.hidden = !canShade();
-  for (const b of buttons) b.onclick = () => {
-    shaderWater.on = !!b.dataset.shader;
-    for (const o of buttons) o.classList.toggle('on', o === b);
-    b.blur(); // so Space and arrows stay with the walker
-    repaint();
-  };
-}
+import { frameMap } from './mapview';
 
 export class Village extends Phaser.Scene {
   declare paper: any;
 
   create() {
     app.scene = this;
+    shaderWater.on = canShade(); // before the first draw; painted water is only for devices without WebGL
     this.cameras.main.setBackgroundColor(PALETTE.paper);
     this.paper = makePaper();
     app.dusk = this.add.rectangle(0, 0, 16, 16, 0xffffff).setOrigin(0).setDepth(9e5).setBlendMode(Phaser.BlendModes.MULTIPLY);
@@ -37,7 +26,7 @@ export class Village extends Phaser.Scene {
     say(HELP);
     refresh();
     skyPanel();
-    waterSwitch();
+    this.game.renderer.on('restorewebgl', repaintAll);
   }
   update(t, delta) {
     // The paper fills the view but its grain stays put on the world
@@ -46,11 +35,12 @@ export class Village extends Phaser.Scene {
     if (app.player) { walk(Math.min(delta, 50) / 1000); animateHero(Math.min(delta, 50) / 1000); }
     if (app.player) drawThings();
     aim();
-    blow(Math.min(delta, 50) / 1000);
+    const lively = frameMap(Math.min(delta, 50) / 1000);
+    if (lively) blow(Math.min(delta, 50) / 1000);
     if (cycle) setHour(hour + Math.min(delta, 50) / 1000 * 24 / cycle);
     app.dusk.setPosition(v.x - 64, v.y - 64).setSize(v.width + 128, v.height + 128);
     pour(Math.min(delta, 50) / 1000);
-    flow(Math.min(delta, 50) / 1000);
+    if (lively) flow(Math.min(delta, 50) / 1000);
     finishPieces();
   }
 }

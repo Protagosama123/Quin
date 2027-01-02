@@ -1,11 +1,12 @@
 import { app } from './state';
 import { record, replay } from './spread';
 import { shown, isTerrain, covers, T, facing, TYPES, SHADES, problem, sized, clamp, itemAt } from './world';
-import { generated, EDGE, shapeCfg, hash } from './terrain';
-import { paintLand, paintMound, paintHills, paintField, paintBoulder, paintSteps, paintTrail, PALETTE, num } from './paint';
+import { generated, outlines, EDGE, shapeCfg, hash } from './terrain';
+import { paintLand, paintMound, paintHills, paintField, paintBoulder, paintSteps, paintTrail, flowing as smooth, PALETTE, num } from './paint';
 import { hillPonds, pondTiles, drawTrees } from './sky';
 import { pondShape, planWater, waterSystem } from './water';
 import { settle } from './houses';
+import { canGpu, gpuLandBlock } from './gpu';
 import { canopy, shape, cottage, block, hue, view, box, bounds } from './draw';
 
 // ---------- painted pieces: each thing is painted once onto its own canvas, then only moved ----------
@@ -13,27 +14,74 @@ export const MARGIN = 56, pieces = new Map(); // slot -> { key, img }
 app.paintCount = 0;
 export const pending = new Map(); // slot -> a big piece still being painted, a slice per frame
 export const SPREAD_PX = 1e6; // repaints larger than this are spread over frames
-export function piece(slot, key, w, h, x, y, depth, fast, paint) {
+// A picture's canvas covers `box` (piece coordinates): the whole piece plus margin, a given rectangle, or 'painted' for just what gets drawn
+export function piece(slot, key, w, h, x, y, depth, fast, paint, box: any = null) {
   const old = pieces.get(slot), job = pending.get(slot);
-  if (old && old.key === key && (fast || !old.fast)) { cancel(slot); old.img.setPosition(x - MARGIN, y - MARGIN).setDepth(depth); return; }
+  if (old && old.key === key && (fast || !old.fast)) { cancel(slot); old.img.setPosition(x + old.dx, y + old.dy).setDepth(depth); return; }
   if (job && job.key === key && !fast) { Object.assign(job, { x, y, depth }); return; }
   cancel(slot);
   const full = w + MARGIN * 2, tall = h + MARGIN * 2, res = Math.min(fast ? 0.7 : 1.5, (fast ? 1600 : 4000) / Math.max(full, tall));
+  if (box === 'painted') box = paintedArea(w, h, paint);
+  box = evenBox(box || { x0: -MARGIN, y0: -MARGIN, x1: w + MARGIN, y1: h + MARGIN });
   const name = 'piece' + app.paintCount++;
-  const tex = app.scene.textures.createCanvas(name, Math.ceil(full * res), Math.ceil(tall * res)), c = tex.context;
+  if (paint.gpu) {
+    // Painted straight into a texture on the card. A repaint still waits its turn, one piece a frame
+    const next = { slot, key, name, canvas: null, x, y, depth, fast, res, left: box.x0 + MARGIN, top: box.y0 + MARGIN, step: () => (paint.gpu(name, box, res), true) };
+    if (old && !fast) { pending.set(slot, next); return; }
+    next.step();
+    show(next);
+    return;
+  }
+  const wide = Math.ceil((box.x1 - box.x0) * res), high = Math.ceil((box.y1 - box.y0) * res);
+  // Ground is painted on the CPU: it traces thousands of small strokes faster than a modest graphics chip does.
+  // The canvas is our own, and Phaser gets it once painted
+  const canvas = Object.assign(document.createElement('canvas'), { width: wide, height: high }), c = canvas.getContext('2d', { willReadFrequently: true });
   c.scale(res, res);
-  c.translate(MARGIN, MARGIN);
-  const next = { slot, key, name, tex, x, y, depth, fast, res, step: null };
+  c.translate(-box.x0, -box.y0);
+  const next = { slot, key, name, canvas, x, y, depth, fast, res, left: box.x0 + MARGIN, top: box.y0 + MARGIN, step: null };
   // Only a repaint can wait: the old picture stays up meanwhile. A first paint or a drag preview is needed now
-  if (old && !fast && tex.width * tex.height > SPREAD_PX) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
+  // Land blocks are small, but there are many of them, so they wait their turn too
+  if (old && !fast && (wide * high > SPREAD_PX || String(slot).startsWith('land:'))) { next.step = replay(c, record(paint)); pending.set(slot, next); return; }
   paint(c);
   show(next);
 }
-export function show({ slot, key, name, tex, x, y, depth, fast, res }) {
+// The box around every painted pixel, on a grid of `step`; a blank picture gives the smallest box
+export function paintedBox(data, w, h, step = 3) {
+  let x0 = w, y0 = h, x1 = 0, y1 = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (data[(y * w + x) * 4 + 3]) {
+    if (x < x0) x0 = x;
+    if (x >= x1) x1 = x + 1;
+    if (y < y0) y0 = y;
+    y1 = y + 1;
+  }
+  if (!x1) return { x: 0, y: 0, w: 1, h: 1 };
+  const x = x0 - x0 % step, y = y0 - y0 % step;
+  return { x, y, w: Math.ceil((x1 - x) / step) * step, h: Math.ceil((y1 - y) / step) * step };
+}
+// Most of a water layer is empty. Its size is found on a small CPU canvas first, so the big one is never read back
+const PROBE = 0.25;
+let probe = null;
+function paintedArea(w, h, paint) {
+  probe ||= document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const wide = Math.ceil((w + MARGIN * 2) * PROBE), high = Math.ceil((h + MARGIN * 2) * PROBE);
+  probe.canvas.width = wide; // also wipes it
+  probe.canvas.height = high;
+  probe.scale(PROBE, PROBE);
+  probe.translate(MARGIN, MARGIN);
+  paint(probe);
+  const found = paintedBox(probe.getImageData(0, 0, wide, high).data, wide, high, 1);
+  const at = v => v / PROBE - MARGIN, pad = 4;
+  return { x0: at(found.x) - pad, y0: at(found.y) - pad, x1: at(found.x + found.w) + pad, y1: at(found.y + found.h) + pad };
+}
+// Even edges land on whole canvas pixels at every scale in use, so a smaller canvas paints the same picture
+export function evenBox({ x0, y0, x1, y1 }) {
+  return { x0: 2 * Math.floor(x0 / 2), y0: 2 * Math.floor(y0 / 2), x1: 2 * Math.ceil(x1 / 2), y1: 2 * Math.ceil(y1 / 2) };
+}
+export function show({ slot, key, name, canvas, x, y, depth, fast, res, left = 0, top = 0 }) {
   const old = pieces.get(slot);
-  tex.refresh();
-  const img = app.scene.add.image(x - MARGIN, y - MARGIN, name).setOrigin(0).setScale(1 / res).setDepth(depth);
-  pieces.set(slot, { key, img, fast });
+  if (canvas) app.scene.textures.addImage(name, canvas); // uploads it to the card; one painted there is already in place
+  const dx = left - MARGIN, dy = top - MARGIN, img = app.scene.add.image(x + dx, y + dy, name).setOrigin(0).setScale(1 / res).setDepth(depth);
+  pieces.set(slot, { key, img, fast, dx, dy });
   if (!old) return;
   // New strokes fade in over the old ones; nothing pops
   if (fast) return drop(old.img);
@@ -44,7 +92,6 @@ export function cancel(slot) {
   const job = pending.get(slot);
   if (!job) return;
   pending.delete(slot);
-  app.scene.textures.remove(job.name);
 }
 // Called every frame: carry on with one unfinished piece
 export function finishPieces() {
@@ -52,6 +99,7 @@ export function finishPieces() {
   if (!job || !job.step()) return;
   pending.delete(job.slot);
   show(job);
+  if (!pending.size) { paintedFrom = ''; draw(); } // now the land it covers can go
 }
 export function drop(img) {
   if (!img.scene) return;
@@ -62,16 +110,43 @@ export function drop(img) {
 
 // What the ground was last painted from. Scrolls, selections and hovering leave it alone
 export let paintedFrom = '';
-export function repaint() { paintedFrom = ''; draw(); }
+// Land is painted in blocks, so that the ones buried under a hill need no texture
+export const LAND_BLOCK_TILES = 8;
+export function landBlocks(r, underHill) {
+  const size = LAND_BLOCK_TILES * T, w = r.w * T, h = r.d * T, out = [];
+  for (let bz = 0; bz * LAND_BLOCK_TILES < r.d; bz++) for (let bx = 0; bx * LAND_BLOCK_TILES < r.w; bx++) {
+    const x = bx * size, y = bz * size, bw = Math.min(size, w - x), bh = Math.min(size, h - y);
+    // Hidden only when every tile of the block, and the ring round it, stands under a hill
+    let hidden = true;
+    for (let tz = y / T - 1; hidden && tz <= (y + bh) / T; tz++)
+      for (let tx = x / T - 1; hidden && tx <= (x + bw) / T; tx++) hidden = underHill(r.x + tx, r.z + tz);
+    // Outer blocks also own what spills past the land's edge; inner ones overlap by a pixel against seams
+    const clip = { x0: x ? x - 1 : -MARGIN, y0: y ? y - 1 : -MARGIN, x1: x + bw < w ? x + bw + 1 : w + MARGIN, y1: y + bh < h ? y + bh + 1 : h + MARGIN };
+    out.push({ name: bx + ',' + bz, x, y, w: bw, h: bh, clip, hidden });
+  }
+  return out;
+}
+export function paintLandBlock(c, r, front, { x, y, clip }) {
+  const reach = 48; // longest grass stroke, so one that starts next door still arrives
+  c.translate(-x, -y);
+  c.beginPath();
+  c.rect(clip.x0, clip.y0, clip.x1 - clip.x0, clip.y1 - clip.y0);
+  c.clip();
+  paintLand(c, r, front, (px, py) => px > clip.x0 - reach && px < clip.x1 + reach && py > clip.y0 - reach && py < clip.y1 + reach);
+}
+
 export function drawGround() {
+  // Mid-drag only outlines are drawn (drawThings). Working out the whole world on every mouse move froze big maps
+  if (app.preview) return;
   const state = JSON.stringify([shown(), app.world.tinted, !!app.preview]);
   if (state === paintedFrom) return;
   const rects = shown().filter(isTerrain), heights = new Map();
   for (const type of ['land', 'gen', 'hill']) for (const r of rects.filter(i => i.type === type)) {
+    const extra = type === 'gen' && generated(r).extra; // once a hill, not once a tile: looking it up is slow
     for (let z = r.z; z < r.z + r.d; z++) for (let x = r.x; x < r.x + r.w; x++) {
       if (!covers(r, x, z)) continue;
       const k = x + ',' + z;
-      heights.set(k, type === 'land' ? 1 : type === 'gen' ? 1 + generated(r).extra[(z - r.z) * r.w + x - r.x] : (heights.get(k) || 0) + (r.h || 1));
+      heights.set(k, type === 'land' ? 1 : type === 'gen' ? 1 + extra[(z - r.z) * r.w + x - r.x] : (heights.get(k) || 0) + (r.h || 1));
     }
   }
   const at = (x, z) => heights.get(x + ',' + z) || 0;
@@ -82,16 +157,30 @@ export function drawGround() {
     used.add(it.id);
     piece(it.id, look + key, w, h, it.x * T, it.z * T, z, fast, paint);
   };
-  for (const r of rects.filter(i => i.type === 'land')) {
-    const front = [];
-    for (let x = 0; x < r.w; x++) if (!landAt(r.x + x, r.z + r.d)) front.push(x);
-    add(r, ['land', r.w, r.d, r.id, front], c => paintLand(c, r, front));
-  }
+  // Land is laid first but painted last: which of it shows depends on the hills over it
+  const lands = rects.filter(i => i.type === 'land').map(r => ({ r, z: depth++ }));
   for (const r of rects.filter(i => i.type === 'hill').sort((a, b) => b.w * b.d - a.w * a.d)) {
     const tier = Math.max(0, at(r.x + (r.w >> 1), r.z + (r.d >> 1)) - 1);
     add(r, JSON.stringify(['hill', r.w, r.d, r.h, r.round, r.id, tier]), c => paintMound(c, r, tier));
   }
   for (const r of rects.filter(i => i.type === 'gen')) add(r, JSON.stringify(['gen', r.w, r.d, shapeCfg(r.cfg)]), c => paintHills(c, r));
+  const hills = rects.filter(i => i.type === 'gen').map(g => ({ g, extra: generated(g).extra }));
+  const underHill = (x, z) => hills.some(({ g, extra }) =>
+    x >= g.x && z >= g.z && x < g.x + g.w && z < g.z + g.d && extra[(z - g.z) * g.w + x - g.x] > 0);
+  for (const { r, z } of lands) {
+    const front = [];
+    for (let x = 0; x < r.w; x++) if (!landAt(r.x + x, r.z + r.d)) front.push(x);
+    const key = look + JSON.stringify(['land', r.w, r.d, r.id, front]);
+    for (const block of landBlocks(r, underHill)) {
+      const slot = 'land:' + r.id + ':' + block.name;
+      // While a hill is still being painted the old one is on screen, so nothing under it goes yet
+      if (block.hidden && !(pending.size && pieces.has(slot))) continue;
+      used.add(slot);
+      const paint = canGpu() ? { gpu: (name, box, res) => gpuLandBlock(name, box, res, r, front, block) } : c => paintLandBlock(c, r, front, block);
+      piece(slot, key, block.w, block.h, r.x * T + block.x, r.z * T + block.y, z, fast, paint,
+        { x0: block.clip.x0 - block.x, y0: block.clip.y0 - block.y, x1: block.clip.x1 - block.x, y1: block.clip.y1 - block.y });
+    }
+  }
   for (const f of shown().filter(i => i.type === 'field')) {
     const open = [];
     for (let y = 0; y < f.d; y++) for (let x = 0; x < f.w; x++) if (at(f.x + x, f.z + y) && !facing(at, f.x + x, f.z + y)) open.push([x, y]);
@@ -122,10 +211,22 @@ export function drawGround() {
   app.waterTiles = flowing.wet;
   app.deepTiles = new Set(pools.flatMap(({ it, tiles }) => tiles.map(p => (it.x + p.x) + ',' + (it.z + p.y))));
   settle(at);
-  for (const [slot, p] of pieces) if (!used.has(slot)) { pieces.delete(slot); drop(p.img); }
+  for (const [slot, p] of pieces) if (!used.has(slot)) {
+    pieces.delete(slot);
+    // Land leaves a moment late, so a hill fading in over it never shows bare paper
+    if (String(slot).startsWith('land:') && !fast) app.scene.time.delayedCall(250, () => drop(p.img));
+    else drop(p.img);
+  }
   for (const slot of pending.keys()) if (!used.has(slot)) cancel(slot);
   drawTrees(fast, at);
   paintedFrom = state;
+}
+
+// The card can be reset (driver crash, long sleep). What was painted straight onto it is gone then
+export function repaintAll() {
+  for (const p of pieces.values()) p.key = '';
+  paintedFrom = '';
+  draw();
 }
 
 // Bare cream paper behind everything, with a little grain
@@ -208,14 +309,27 @@ export function drawThings() {
       app.things.lineStyle(1.5 / view.zoom, 0x18181b).strokeRect(h.x - size / 2, h.y - size / 2, size, size);
     }
   }
-  // Water is only painted on release, so show where a dragged pond will lie
-  if (app.preview) for (const p of app.preview) if (p.type === 'pond' && !app.world.items.includes(p))
-    app.things.fillStyle(num('q2'), 0.7).fillEllipse((p.x + p.w / 2) * T, (p.z + p.d / 2) * T, p.w * T * 0.86, p.d * T * 0.82);
+  if (app.preview) drawOutlines();
   if (app.ghost && !sized(app.ghost)) {
     const bad = problem(app.ghost);
     const s = shape(app.ghost);
     app.things.fillStyle(bad ? 0x18181b : 0xffffff, 0.55).fillRect(s.x, s.bottom - s.top - s.front, s.w, s.top + s.front);
     outline(app.ghost, bad ? 0x18181b : 0xffffff);
+  }
+}
+
+// Ground is only painted on release, so a dragged thing shows as its outline
+function drawOutlines() {
+  app.things.lineStyle(3 / view.zoom, 0x18181b);
+  for (const it of app.preview) {
+    if (!sized(it) || app.world.items.includes(it)) continue;
+    const x = it.x * T, y = it.z * T;
+    if (it.type === 'pond') app.things.fillStyle(num('q2'), 0.7).fillEllipse(x + it.w * T / 2, y + it.d * T / 2, it.w * T * 0.86, it.d * T * 0.82);
+    // A moved hill keeps its shape, so its base can be shown. A new size would have to be generated on every step
+    else if (it.type === 'gen' && app.drag?.mode === 'move')
+      for (const loop of outlines(generated(it).extra, it.w, it.d, 1))
+        app.things.strokePoints(smooth(loop.map(q => ({ x: x + q.x * T, y: y + q.y * T }))), true, true);
+    else app.things.strokeRect(x, y, it.w * T, it.d * T);
   }
 }
 
@@ -236,7 +350,12 @@ export function fit() {
   const { x0, z0, x1, z1 } = bounds();
   view.x = (x0 + x1) * T / 2;
   view.y = (z0 + z1) * T / 2;
-  view.zoom = clamp(Math.min(app.scene.scale.width / ((x1 - x0 + 2) * T), app.scene.scale.height / ((z1 - z0 + 3) * T)), 0.2, 2);
+  view.zoom = fitZoom();
+}
+// The zoom at which the whole world fits the screen
+export function fitZoom() {
+  const { x0, z0, x1, z1 } = bounds();
+  return clamp(Math.min(app.scene.scale.width / ((x1 - x0 + 2) * T), app.scene.scale.height / ((z1 - z0 + 3) * T)), 0.2, 2);
 }
 
 // Where the pointer is, in the world's pixels

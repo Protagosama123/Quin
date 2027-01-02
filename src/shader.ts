@@ -1,12 +1,12 @@
 // Golden Shallows drawn by the graphics card: colour bands, glints and reflections worked out per pixel.
-// A switch beside the painted water, until the user picks one
+// The painted water is only the fallback
 import { app } from './state';
 import { WATER, mirrorWater } from './water';
 import { greyed } from './paint';
 import { clamp } from './world';
 
 export const shaderWater = { on: false, time: 0 };
-export const canShade = () => app.scene.game.renderer.type === (Phaser as any).WEBGL;
+export const canShade = () => !!(app.scene.game.renderer as any)?.gl;
 
 // d, f, u and v of one chunk as an opaque picture, three grids stacked; d, u and v take two channels each
 export function packGrid({ size: G, d, f, u, v }) {
