@@ -45,7 +45,8 @@ export const WATER = {
   mud: [[0, '#b9a345', 0.85], [0.2, '#f0d27c', 1], [0.6, '#ddb660', 1], [1.15, '#b99a58', 1], [1.9, '#8d8a5c', 1]],
   // the water by depth past the shelf lip in px: [from here on, colour, how much it hides]
   tint: [[-12, '#efd878', 0.14], [-5, '#c8d27c', 0.36], [2, '#86c9a0', 0.62], [9, '#58b4a8', 0.8], [22, '#3f97a0', 0.9]],
-  light: '#fff1b8' // the glints riding the current
+  light: '#fff1b8', // the glints riding the current
+  foam: '#fff6cf'
 };
 
 // The way from a pond down to the open land, one tile at a time. Water never climbs
@@ -110,8 +111,9 @@ export function streamPaths(it, at, bare, stairTrail) {
 }
 
 // A path of tiles as a flowing line: rounded off, swaying, wider at bends and where it has cut a ledge
-export function streamLine(path, at, seed) {
+export function streamLine(path, at, seed, mouth?) { // mouth: the point on another river this one ends at
   let way = path.map(p => ({ x: (p.x + 0.5) * T, y: (p.z + 0.5) * T }));
+  if (mouth) way[way.length - 1] = mouth;
   for (let pass = 0; pass < 3; pass++) way = way.map((p, i) => (i && i < way.length - 1 ? { x: (way[i - 1].x + p.x * 2 + way[i + 1].x) / 4, y: (way[i - 1].y + p.y * 2 + way[i + 1].y) / 4 } : p));
   const pts = [];
   for (let i = 0; i < way.length - 1; i++) {
@@ -139,7 +141,7 @@ export function streamLine(path, at, seed) {
     p.turn = turn;
     let half = 8 + 5 * valueNoise(p.s / 40, 1.5, seed + 304) + Math.min(6, Math.abs(turn) * 6);
     for (const c of cuts) half += 6 * Math.exp(-(((p.s - c.s) / 22) ** 2));
-    p.ease = 0.3 + 0.7 * clamp((s - p.s) / 110, 0, 1); // thins away into the land
+    p.ease = mouth ? 1 : 0.3 + 0.7 * clamp((s - p.s) / 110, 0, 1); // thins away into the land, unless it joins a river
     p.half = half * p.ease;
   });
   const n2 = pts.map((_, i) => normal(i));
@@ -147,38 +149,136 @@ export function streamLine(path, at, seed) {
   return { pts, cuts, length: s };
 }
 
-// How far in from the bank every point of the water is, with the distance run along the current there
-export function waterField(pools, lines) {
-  const cell = WATER.cell, size = WATER.chunk / cell, chunks = new Map();
-  const chunk = (cx, cy) => chunks.get(cx + ',' + cy) || chunks.set(cx + ',' + cy, {
-    cx, cy, d: new Float32Array(size * size).fill(-99), f: new Float32Array(size * size).fill(14), u: new Float32Array(size * size), v: new Float32Array(size * size)
-  }).get(cx + ',' + cy);
-  const put = (i, j, d, u, v, f) => {
-    const c = chunk(Math.floor(i / size), Math.floor(j / size)), k = ((j % size + size) % size) * size + ((i % size + size) % size);
-    if (d > c.d[k]) { c.d[k] = d; c.u[k] = u; c.v[k] = v; c.f[k] = f; }
+// A river's route is kept until a tile it looked at changes: finding it again on every edit froze big maps
+const routes = new Map();
+export function keptPaths(it, at, bare, ways) {
+  const sig = [it.x, it.z, it.w, it.d, it.streams].join();
+  const code = (x, z) => at(x, z) * 8 + (bare.has(x + ',' + z) ? 4 : 0) + (ways.stair(x, z) ? 2 : 0) + (ways.trail(x, z) ? 1 : 0);
+  const old = routes.get(it.id);
+  if (old && old.sig === sig && old.seen.every(([x, z, was]) => code(x, z) === was)) return old.paths;
+  const seen = new Map(); // every tile the search asks about, it asks the height of first
+  const paths = streamPaths(it, (x, z) => {
+    const k = x * 65536 + z;
+    if (!seen.has(k)) seen.set(k, [x, z, code(x, z)]);
+    return at(x, z);
+  }, bare, ways);
+  routes.set(it.id, { sig, seen: [...seen.values()], paths });
+  return paths;
+}
+
+const JOIN_TILES = 3; // a river this close to running water flows into it
+
+// Oldest pond first, so it keeps its course; a later river that comes close joins it and stops there
+export function joinedStreams(pools, at, bare, ways) {
+  const running = new Map(), lines = [];
+  const here = new Set(pools.map(p => p.it.id));
+  for (const id of routes.keys()) if (!here.has(id)) routes.delete(id); // one route per pond there is
+  const near = p => {
+    let best = null, far = Infinity;
+    for (let dz = -JOIN_TILES; dz <= JOIN_TILES; dz++) for (let dx = -JOIN_TILES; dx <= JOIN_TILES; dx++) {
+      const q = running.get((p.x + dx) + ',' + (p.z + dz)), d = Math.hypot(dx, dz);
+      if (q && d < far && at(p.x + dx, p.z + dz) <= at(p.x, p.z)) { best = q; far = d; } // water never climbs
+    }
+    return best;
   };
-  const ragged = (x, y) => (fbm(x / 17, y / 17, 311) - 0.5) * 9;
-  for (const { it, shape } of pools) {
-    const ox = it.x * T, oy = it.z * T, scale = Math.min(shape.w, shape.h) * 0.43;
-    for (let j = Math.floor((oy - 16) / cell); j <= (oy + shape.h + 16) / cell; j++)
-      for (let i = Math.floor((ox - 16) / cell); i <= (ox + shape.w + 16) / cell; i++) {
-        const x = i * cell, y = j * cell;
-        if (!shape.inside(x - ox, y - oy)) continue;
-        const shelf = 13 + valueNoise(x / 33, y / 33, 370) * 9, d = (1 - shape.reach(x - ox, y - oy)) * scale + shelf * 0.45;
-        if (d > -10) put(i, j, d, x, y, shelf);
+  for (const { it } of [...pools].sort((a, b) => a.it.id - b.it.id)) keptPaths(it, at, bare, ways).forEach((path, n) => {
+    let mouth = null;
+    const end = path.findIndex((p, i) => i > 4 && (mouth = near(p))); // not right at its own spring
+    const line = streamLine(end < 0 ? path : path.slice(0, end + 1), at, it.id * 13 + n * 7, mouth);
+    if (!line) return;
+    lines.push(line);
+    for (const p of line.pts) {
+      const k = Math.floor(p.x / T) + ',' + Math.floor(p.y / T);
+      if (!running.has(k)) running.set(k, { x: p.x, y: p.y });
+    }
+  });
+  return lines;
+}
+
+// Squares of the field from the last call, by what they were worked out from
+let fieldMemo = new Map();
+
+// Which ponds and stream points reach into each square
+function reaching(pools, lines) {
+  const cell = WATER.cell, size = WATER.chunk / cell, squares = new Map();
+  const add = (x0, y0, x1, y1, item) => {
+    for (let cy = Math.floor(Math.floor(y0 / cell) / size); cy <= Math.floor(Math.floor(y1 / cell) / size); cy++)
+      for (let cx = Math.floor(Math.floor(x0 / cell) / size); cx <= Math.floor(Math.floor(x1 / cell) / size); cx++) {
+        const id = cx + ',' + cy;
+        (squares.get(id) || squares.set(id, { cx, cy, items: [] }).get(id)).items.push(item);
       }
+  };
+  let order = 0;
+  for (const pool of pools) {
+    const { it, shape, key } = pool, x = it.x * T, y = it.z * T;
+    add(x - 16, y - 16, x + shape.w + 16, y + shape.h + 16, { pool, order: order++, sig: [it.id, it.x, it.z, key] });
   }
-  for (const line of lines) for (const p of line.pts) {
+  for (const line of lines) for (const p of line.pts) add(p.x - p.half - 36, p.y - p.half - 36, p.x + p.half + 36, p.y + p.half + 36,
+    { p, order: order++, sig: [p.x, p.y, p.s, p.half, p.ease, p.turn, p.nx, p.ny] });
+  return squares;
+}
+
+// One square of the field. `first` remembers which item wet it first, and where: the dressing depends on that order
+function fieldSquare(cx, cy, items) {
+  const cell = WATER.cell, size = WATER.chunk / cell, i0 = cx * size, j0 = cy * size, i1 = i0 + size - 1, j1 = j0 + size - 1;
+  let square = null, first = null;
+  const put = (k, i, j, d, u, v, f) => {
+    if (!square) {
+      square = { cx, cy, d: new Float32Array(size * size).fill(-99), f: new Float32Array(size * size).fill(14), u: new Float32Array(size * size), v: new Float32Array(size * size) };
+      first = [k, j, i];
+    }
+    const at = (j - j0) * size + i - i0;
+    if (d > square.d[at]) { square.d[at] = d; square.u[at] = u; square.v[at] = v; square.f[at] = f; }
+  };
+  // Both depend only on the spot, and many points of a stream reach the same one: worked out once each
+  const rag = new Float64Array(size * size).fill(NaN), wide = new Float64Array(size * size);
+  const noiseAt = (i, j) => {
+    const at = (j - j0) * size + i - i0;
+    if (Number.isNaN(rag[at])) {
+      rag[at] = (fbm(i * cell / 17, j * cell / 17, 311) - 0.5) * 9;
+      wide[at] = valueNoise(i * cell / 33, j * cell / 33, 370) * 7;
+    }
+    return at;
+  };
+  items.forEach(({ pool, p }, k) => {
+    if (pool) {
+      const { it, shape } = pool, ox = it.x * T, oy = it.z * T, scale = Math.min(shape.w, shape.h) * 0.43;
+      for (let j = Math.max(j0, Math.floor((oy - 16) / cell)); j <= Math.min(j1, (oy + shape.h + 16) / cell); j++)
+        for (let i = Math.max(i0, Math.floor((ox - 16) / cell)); i <= Math.min(i1, (ox + shape.w + 16) / cell); i++) {
+          const x = i * cell, y = j * cell;
+          if (!shape.inside(x - ox, y - oy)) continue;
+          const shelf = 13 + valueNoise(x / 33, y / 33, 370) * 9, d = (1 - shape.reach(x - ox, y - oy)) * scale + shelf * 0.45;
+          if (d > -10) put(k, i, j, d, x, y, shelf);
+        }
+      return;
+    }
     const far = p.half + 36;
-    for (let j = Math.ceil((p.y - far) / cell); j * cell <= p.y + far; j++)
-      for (let i = Math.ceil((p.x - far) / cell); i * cell <= p.x + far; i++) {
+    for (let j = Math.max(j0, Math.ceil((p.y - far) / cell)); j <= j1 && j * cell <= p.y + far; j++)
+      for (let i = Math.max(i0, Math.ceil((p.x - far) / cell)); i <= i1 && i * cell <= p.x + far; i++) {
         const dx = i * cell - p.x, dy = j * cell - p.y, across = dx * p.nx + dy * p.ny;
+        const n = noiseAt(i, j);
         // slow water on the inside of a bend lays down a wider shelf; a cut through a ledge stays steep
-        const shelf = (9 + valueNoise(i * cell / 33, j * cell / 33, 370) * 7 + (across * p.turn > 0 ? Math.min(1, Math.abs(p.turn)) * 9 : 0)) * p.ease;
-        const d = p.half + shelf - Math.hypot(dx, dy) + ragged(i * cell, j * cell) * 0.7;
-        if (d > -10) put(i, j, d, p.s + dx * p.ny - dy * p.nx, across, shelf);
+        const shelf = (9 + wide[n] + (across * p.turn > 0 ? Math.min(1, Math.abs(p.turn)) * 9 : 0)) * p.ease;
+        const d = p.half + shelf - Math.hypot(dx, dy) + rag[n] * 0.7;
+        if (d > -10) put(k, i, j, d, p.s + dx * p.ny - dy * p.nx, across, shelf);
       }
+  });
+  return { square, first };
+}
+
+// How far in from the bank every point of the water is, with the distance run along the current there.
+// Only squares whose ponds or streams changed are worked out again
+export function waterField(pools, lines) {
+  const cell = WATER.cell, size = WATER.chunk / cell, memo = new Map(), made = [];
+  for (const [id, { cx, cy, items }] of reaching(pools, lines)) {
+    const sig = items.map(i => i.sig.join()).join(';'), old = fieldMemo.get(id);
+    const kept = old && old.sig === sig ? old : { sig, ...fieldSquare(cx, cy, items) };
+    memo.set(id, kept);
+    if (kept.square) made.push({ id, square: kept.square, order: items[kept.first[0]].order, j: kept.first[1], i: kept.first[2] });
   }
+  fieldMemo = memo; // holds only the squares of the water there is now
+  made.sort((a, b) => a.order - b.order || a.j - b.j || a.i - b.i);
+  const chunks = new Map(made.map(m => [m.id, m.square]));
   const sample = (x, y) => {
     const i = Math.floor(x / cell), j = Math.floor(y / cell), c = chunks.get(Math.floor(i / size) + ',' + Math.floor(j / size));
     return c ? c.d[((j % size + size) % size) * size + ((i % size + size) % size)] : -99;
@@ -187,11 +287,7 @@ export function waterField(pools, lines) {
     const i = Math.floor(x / cell), j = Math.floor(y / cell), c = chunks.get(Math.floor(i / size) + ',' + Math.floor(j / size));
     return c ? c.f[((j % size + size) % size) * size + ((i % size + size) % size)] : 14;
   };
-  const cellAt = (x, y) => {
-    const i = Math.floor(x / cell), j = Math.floor(y / cell), c = chunks.get(Math.floor(i / size) + ',' + Math.floor(j / size));
-    return c ? { c, k: ((j % size + size) % size) * size + ((i % size + size) % size) } : null;
-  };
-  return { chunks, sample, flat, cellAt };
+  return { chunks, sample, flat };
 }
 
 // A boulder like the big ones, shrunk to stream size
@@ -413,25 +509,26 @@ export function scrapChunk({ sheet, still }) {
 
 // Everything one chunk of water is painted from: equal keys paint the same picture
 export function chunkKey(look, { chunk, grid, silt, sunk, dry, tufts }) {
-  let h = 2166136261;
-  for (const field of [grid.d, grid.f, grid.u, grid.v]) for (const word of new Uint32Array(field.buffer)) h = Math.imul(h ^ word, 16777619);
-  return [chunk.cx, chunk.cy, h >>> 0, look, JSON.stringify([silt, sunk, dry, tufts])].join('|');
+  if (grid.hash === undefined) { // a kept grid has not changed, so neither has its hash
+    let h = 2166136261;
+    for (const field of [grid.d, grid.f, grid.u, grid.v]) for (const word of new Uint32Array(field.buffer)) h = Math.imul(h ^ word, 16777619);
+    grid.hash = h >>> 0;
+  }
+  return [chunk.cx, chunk.cy, grid.hash, look, JSON.stringify([silt, sunk, dry, tufts])].join('|');
 }
 
 // Works out the ponds and streams; the tiles they cover are what trees and houses keep clear of
 export function planWater(pools, at, bare, look) {
   const gens = shown().filter(i => i.type === 'gen');
-  const built = new Map(gens.map(g => [g, generated(g)])); // once a hill: these are asked tile by tile
-  const local = (x, z) => gens.filter(g => covers(g, x, z)).map(g => ({ g, made: built.get(g), i: x - g.x, j: z - g.z }));
-  const ways = {
-    stair: (x, z) => local(x, z).some(({ made, i, j }) => made.stairs.has(i + ',' + j)),
-    trail: (x, z) => local(x, z).some(({ g, made, i, j }) => made.dirt.includes(j * g.w + i))
-  };
-  const lines = [];
-  for (const { it } of pools) streamPaths(it, at, bare, ways).forEach((path, n) => {
-    const line = streamLine(path, at, it.id * 13 + n * 7);
-    if (line) lines.push(line);
-  });
+  // Listed once: these are asked tile by tile
+  const stairs = new Set(), trails = new Set();
+  for (const g of gens) {
+    const made = generated(g), add = (set, i, j) => { if (covers(g, g.x + i, g.z + j)) set.add((g.x + i) + ',' + (g.z + j)); };
+    for (const s of made.stairs) { const [i, j] = s.split(',').map(Number); add(stairs, i, j); }
+    for (const n of made.dirt) add(trails, n % g.w, Math.floor(n / g.w));
+  }
+  const ways = { stair: (x, z) => stairs.has(x + ',' + z), trail: (x, z) => trails.has(x + ',' + z) };
+  const lines = joinedStreams(pools, at, bare, ways);
   const key = look + JSON.stringify([pools.map(p => p.key), lines.map(l => l.pts.filter((_, i) => i % 6 === 0).map(p => [Math.round(p.x), Math.round(p.y), Math.round(p.half)]))]);
   const wet = new Set();
   for (const { it, tiles } of pools) for (const p of tiles) wet.add((it.x + p.x) + ',' + (it.z + p.y));
@@ -439,24 +536,39 @@ export function planWater(pools, at, bare, look) {
   return { key, lines, wet };
 }
 
+// The numbers one square is drawn from: its own cells and a rim borrowed from the squares round it.
+// Kept while all nine are the same objects, which waterField promises for squares nothing changed in
+export function squareGrid(chunk, chunks, memo, kept) {
+  const cell = WATER.cell, size = WATER.chunk / cell, G = size + 5, id = chunk.cx + ',' + chunk.cy, round = [];
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) round.push(chunks.get((chunk.cx + dx) + ',' + (chunk.cy + dy)));
+  const old = memo.get(id);
+  if (old && old.round.every((q, n) => q === round[n])) { kept.set(id, old); return old.grid; }
+  const grid = { size: G, d: new Float32Array(G * G), f: new Float32Array(G * G), u: new Float32Array(G * G), v: new Float32Array(G * G) };
+  for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+    const ci = i - 2, cj = j - 2, a = Math.floor(ci / size), b = Math.floor(cj / size), c = round[(b + 1) * 3 + a + 1];
+    const from = (cj - b * size) * size + ci - a * size, k = j * G + i, wet = c && c.d[from] > -99;
+    grid.d[k] = c ? c.d[from] : -99;
+    grid.f[k] = c ? c.f[from] : 14;
+    grid.u[k] = wet ? c.u[from] : chunk.cx * WATER.chunk + ci * cell;
+    grid.v[k] = wet ? c.v[from] : chunk.cy * WATER.chunk + cj * cell;
+  }
+  kept.set(id, { round, grid });
+  return grid;
+}
+let gridMemo = new Map();
+
 export function waterSystem(pools, plan, at, fast, used, look) {
   const mode = look + (shaderWater.on ? 'shader' : '');
   if (water.key !== mode + plan.key && !fast) {
     const field = waterField(pools, plan.lines), dressing = waterDressing(field, plan.lines, at), span = WATER.chunk;
+    const kept = new Map(); // only the squares there are now
     const parts = [...field.chunks.values()].map(chunk => {
       const home = s => Math.floor(s.x / span) === chunk.cx && Math.floor(s.y / span) === chunk.cy;
-      const ox = chunk.cx * span, oy = chunk.cy * span, cell = WATER.cell, G = span / cell + 5;
-      const grid = { size: G, d: new Float32Array(G * G), f: new Float32Array(G * G), u: new Float32Array(G * G), v: new Float32Array(G * G) };
-      for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
-        const x = ox + (i - 2) * cell, y = oy + (j - 2) * cell, k = j * G + i, at = field.cellAt(x, y);
-        grid.d[k] = at ? at.c.d[at.k] : -99;
-        grid.f[k] = at ? at.c.f[at.k] : 14;
-        grid.u[k] = at && at.c.d[at.k] > -99 ? at.c.u[at.k] : x;
-        grid.v[k] = at && at.c.d[at.k] > -99 ? at.c.v[at.k] : y;
-      }
+      const ox = chunk.cx * span, oy = chunk.cy * span, grid = squareGrid(chunk, field.chunks, gridMemo, kept);
       const near = q => q.x > ox - 30 && q.x < ox + span + 30 && q.y > oy - 30 && q.y < oy + span + 30;
       return { chunk, grid, silt: dressing.silt.filter(near), sunk: dressing.sunk.filter(home), dry: dressing.dry.filter(home), tufts: dressing.tufts.filter(home), stones: dressing.dry };
     });
+    gridMemo = kept;
     // Only chunks that changed are painted again; an edit to one pond leaves the others alone
     const old = new Map(water.sheets.map(w => [w.part.key, w]));
     const sheets = parts.map((made: any) => {

@@ -1,3 +1,4 @@
+import { editStarted, lap, lapsDone } from './meter';
 import { app } from './state';
 import { record, replay } from './spread';
 import { shown, isTerrain, covers, T, facing, TYPES, SHADES, problem, sized, clamp, itemAt } from './world';
@@ -6,7 +7,7 @@ import { paintLand, paintMound, paintHills, paintField, paintBoulder, paintSteps
 import { hillPonds, pondTiles, drawTrees } from './sky';
 import { pondShape, planWater, waterSystem } from './water';
 import { settle } from './houses';
-import { canGpu, gpuLandBlock } from './gpu';
+import { canGpu, gpuLandBlock, gpuPicture } from './gpu';
 import { canopy, shape, cottage, block, hue, view, box, bounds } from './draw';
 
 // ---------- painted pieces: each thing is painted once onto its own canvas, then only moved ----------
@@ -15,11 +16,16 @@ app.paintCount = 0;
 export const pending = new Map(); // slot -> a big piece still being painted, a slice per frame
 export const SPREAD_PX = 1e6; // repaints larger than this are spread over frames
 // A picture's canvas covers `box` (piece coordinates): the whole piece plus margin, a given rectangle, or 'painted' for just what gets drawn
-export function piece(slot, key, w, h, x, y, depth, fast, paint, box: any = null) {
+export function piece(slot, key, w, h, x, y, depth, fast, paint, box: any = null, turn = false) {
   const old = pieces.get(slot), job = pending.get(slot);
   if (old && old.key === key && (fast || !old.fast)) { cancel(slot); old.img.setPosition(x + old.dx, y + old.dy).setDepth(depth); return; }
   if (job && job.key === key && !fast) { Object.assign(job, { x, y, depth }); return; }
   cancel(slot);
+  // Water dressing is many small paintings. Done all at once they freeze the screen, so each waits its turn
+  if (box === 'painted' && !fast && !turn) {
+    pending.set(slot, { slot, key, x, y, depth, whole: job => piece(slot, key, w, h, job.x, job.y, job.depth, fast, paint, box, true) });
+    return;
+  }
   const full = w + MARGIN * 2, tall = h + MARGIN * 2, res = Math.min(fast ? 0.7 : 1.5, (fast ? 1600 : 4000) / Math.max(full, tall));
   if (box === 'painted') box = paintedArea(w, h, paint);
   box = evenBox(box || { x0: -MARGIN, y0: -MARGIN, x1: w + MARGIN, y1: h + MARGIN });
@@ -93,13 +99,20 @@ export function cancel(slot) {
   if (!job) return;
   pending.delete(slot);
 }
-// Called every frame: carry on with one unfinished piece
+// Set while land that a hill will cover is still showing, waiting for that hill to be painted
+let held = false;
+export const SLICE_MS = 8;
+// Called every frame: carry on with unfinished pieces for a few milliseconds
 export function finishPieces() {
-  const job = pending.values().next().value;
-  if (!job || !job.step()) return;
-  pending.delete(job.slot);
-  show(job);
-  if (!pending.size) { paintedFrom = ''; draw(); } // now the land it covers can go
+  const until = performance.now() + SLICE_MS;
+  while (pending.size) {
+    const job = pending.values().next().value;
+    if (job.whole) { pending.delete(job.slot); job.whole(job); }
+    else if (job.step()) { pending.delete(job.slot); show(job); }
+    else return; // a big one, carried on next frame
+    if (!pending.size && held) { paintedFrom = ''; draw(); } // now the land it covers can go
+    if (performance.now() >= until) return;
+  }
 }
 export function drop(img) {
   if (!img.scene) return;
@@ -140,18 +153,20 @@ export function drawGround() {
   if (app.preview) return;
   const state = JSON.stringify([shown(), app.world.tinted, !!app.preview]);
   if (state === paintedFrom) return;
+  editStarted();
   const rects = shown().filter(isTerrain), heights = new Map();
   for (const type of ['land', 'gen', 'hill']) for (const r of rects.filter(i => i.type === type)) {
     const extra = type === 'gen' && generated(r).extra; // once a hill, not once a tile: looking it up is slow
     for (let z = r.z; z < r.z + r.d; z++) for (let x = r.x; x < r.x + r.w; x++) {
       if (!covers(r, x, z)) continue;
-      const k = x + ',' + z;
+      const k = x * 65536 + z; // a number: text keys were a large part of every redraw
       heights.set(k, type === 'land' ? 1 : type === 'gen' ? 1 + extra[(z - r.z) * r.w + x - r.x] : (heights.get(k) || 0) + (r.h || 1));
     }
   }
-  const at = (x, z) => heights.get(x + ',' + z) || 0;
+  const at = (x, z) => heights.get(x * 65536 + z) || 0;
   const landAt = (x, z) => +rects.some(r => (r.type === 'land' || r.type === 'gen') && covers(r, x, z));
   const fast = !!app.preview, look = JSON.stringify([app.world.tinted, EDGE]), used = new Set();
+  held = false;
   let depth = 1;
   const add = (it, key, paint, w = it.w * T, h = it.d * T, z = depth++) => {
     used.add(it.id);
@@ -159,11 +174,13 @@ export function drawGround() {
   };
   // Land is laid first but painted last: which of it shows depends on the hills over it
   const lands = rects.filter(i => i.type === 'land').map(r => ({ r, z: depth++ }));
+  // A hill is painted by the card where there is one; the same painter draws on a canvas otherwise
+  const onCard = paint => canGpu() ? { gpu: (name, box, res) => gpuPicture(name, box, res, paint) } : paint;
   for (const r of rects.filter(i => i.type === 'hill').sort((a, b) => b.w * b.d - a.w * a.d)) {
     const tier = Math.max(0, at(r.x + (r.w >> 1), r.z + (r.d >> 1)) - 1);
-    add(r, JSON.stringify(['hill', r.w, r.d, r.h, r.round, r.id, tier]), c => paintMound(c, r, tier));
+    add(r, JSON.stringify(['hill', r.w, r.d, r.h, r.round, r.id, tier]), onCard(c => paintMound(c, r, tier)));
   }
-  for (const r of rects.filter(i => i.type === 'gen')) add(r, JSON.stringify(['gen', r.w, r.d, shapeCfg(r.cfg)]), c => paintHills(c, r));
+  for (const r of rects.filter(i => i.type === 'gen')) add(r, JSON.stringify(['gen', r.w, r.d, shapeCfg(r.cfg)]), onCard(c => paintHills(c, r)));
   const hills = rects.filter(i => i.type === 'gen').map(g => ({ g, extra: generated(g).extra }));
   const underHill = (x, z) => hills.some(({ g, extra }) =>
     x >= g.x && z >= g.z && x < g.x + g.w && z < g.z + g.d && extra[(z - g.z) * g.w + x - g.x] > 0);
@@ -175,6 +192,7 @@ export function drawGround() {
       const slot = 'land:' + r.id + ':' + block.name;
       // While a hill is still being painted the old one is on screen, so nothing under it goes yet
       if (block.hidden && !(pending.size && pieces.has(slot))) continue;
+      held ||= block.hidden;
       used.add(slot);
       const paint = canGpu() ? { gpu: (name, box, res) => gpuLandBlock(name, box, res, r, front, block) } : c => paintLandBlock(c, r, front, block);
       piece(slot, key, block.w, block.h, r.x * T + block.x, r.z * T + block.y, z, fast, paint,
@@ -206,11 +224,15 @@ export function drawGround() {
     const tiles = pondTiles(r, at, bare);
     pools.push({ it: r, tiles, shape: pondShape(r, tiles), key: JSON.stringify([r.x, r.z, r.w, r.d, r.id, tiles]) });
   }
+  lap('Ground');
   const flowing = planWater(pools, at, bare, look);
+  lap('River routes');
   waterSystem(pools, flowing, at, fast, used, look);
   app.waterTiles = flowing.wet;
   app.deepTiles = new Set(pools.flatMap(({ it, tiles }) => tiles.map(p => (it.x + p.x) + ',' + (it.z + p.y))));
+  lap('Water');
   settle(at);
+  lap('Houses');
   for (const [slot, p] of pieces) if (!used.has(slot)) {
     pieces.delete(slot);
     // Land leaves a moment late, so a hill fading in over it never shows bare paper
@@ -218,7 +240,10 @@ export function drawGround() {
     else drop(p.img);
   }
   for (const slot of pending.keys()) if (!used.has(slot)) cancel(slot);
+  lap('Ground');
   drawTrees(fast, at);
+  lap('Trees');
+  lapsDone();
   paintedFrom = state;
 }
 

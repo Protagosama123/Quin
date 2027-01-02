@@ -25,8 +25,11 @@ export const num = name => parseInt(ink(name).slice(1), 16);
 export const G = ['g0', 'g1', 'g2', 'g3', 'g4'], S = ['s0', 's1', 's2', 's3'];
 export const pickFrom = (ramp, i) => ink(ramp[clamp(i, 0, ramp.length - 1)]);
 
+export const bristles = wid => clamp(Math.round(wid / 2.8), 2, 7);
+
 // One stroke of one flat colour: a loaded body, then bristles that run dry at both ends
 export function stroke(c, x, y, angle, len, wid, color, seed) {
+  if (c.gpu) return c.stamp(x, y, angle, len, wid, color, seed); // see gpu.ts
   const r = n => hash(seed, n, 977), bend = (r(1) - 0.5) * wid * 0.5;
   c.save();
   c.translate(x, y);
@@ -38,7 +41,7 @@ export function stroke(c, x, y, angle, len, wid, color, seed) {
   c.lineTo(len * 0.4, wid * 0.26);
   c.quadraticCurveTo(0, wid * 0.52 + bend, -len * 0.42, wid * 0.3);
   c.fill();
-  const n = clamp(Math.round(wid / 2.8), 2, 7);
+  const n = bristles(wid);
   c.lineWidth = wid / n * 0.55;
   c.lineCap = 'round';
   c.beginPath();
@@ -52,12 +55,14 @@ export function stroke(c, x, y, angle, len, wid, color, seed) {
 }
 export const trace = (c, pts) => { pts.forEach((q, i) => (i ? c.lineTo(q.x, q.y) : c.moveTo(q.x, q.y))); c.closePath(); };
 export function fillShapes(c, loops, color, dx = 0, dy = 0) {
+  if (c.gpu) return c.fill(loops, color, dx, dy);
   c.fillStyle = color;
   c.beginPath();
   for (const l of loops) trace(c, dx || dy ? l.map(q => ({ x: q.x + dx, y: q.y + dy })) : l);
   c.fill('evenodd');
 }
 export function clipped(c, loops, paintInside) {
+  if (c.gpu) return c.clip(loops, paintInside);
   c.save();
   c.beginPath();
   for (const l of loops) trace(c, l);
@@ -87,7 +92,7 @@ export function resample(base, top, step) {
 }
 
 // Grass the way a painter blocks it in: big shadow and light strokes, no separate blades
-export function grassField(c, x0, y0, x1, y1, tone, seed, keep?, draw = stroke) {
+export function grassField(c, x0, y0, x1, y1, tone, seed, keep?) {
   const light = (x, y) => { const n = fbm(x / 190, y / 120, seed + 5); return n < 0.43 ? -1 : n > 0.59 ? 1 : 0; };
   for (let row = 0, y = y0; y < y1; y += 13, row++) {
     for (let x = x0 + (row % 2) * 15, col = 0; x < x1; x += 30, col++) {
@@ -95,7 +100,7 @@ export function grassField(c, x0, y0, x1, y1, tone, seed, keep?, draw = stroke) 
       if (keep && !keep(px, py)) continue; // asked first: the noise below is the costly part
       const mass = light(px, py);
       if (!mass) continue;
-      draw(c, px, py, (valueNoise(px / 150, py / 150, seed + 9) - 0.5) * 0.5, 30 + hash(col, row, seed + 3) * 32, 16, pickFrom(G, tone + mass), col * 131 + row);
+      stroke(c, px, py, (valueNoise(px / 150, py / 150, seed + 9) - 0.5) * 0.5, 30 + hash(col, row, seed + 3) * 32, 16, pickFrom(G, tone + mass), col * 131 + row);
     }
   }
 }
@@ -127,6 +132,7 @@ export function paintWall(c, pts, seed, open?) {
   const at = (s, v) => {
     const f = open ? clamp(s / step, 0, n - 1) : ((s % total) + total) % total / step, i = Math.floor(f) % n, t = f - Math.floor(f);
     const a = pts[i], b = pts[(i + 1) % n], mix = (p, q) => p + (q - p) * t;
+    if (c.gpu) v = clamp(v, 0, 1); // nothing clips there, so a plane may not run past grass or foot
     const top = { x: mix(a.top.x, b.top.x), y: mix(a.top.y, b.top.y) };
     return { x: top.x + (mix(a.base.x, b.base.x) - top.x) * v, y: top.y + (mix(a.base.y, b.base.y) - top.y) * v, nx: a.nx, high: mix(tall(a), tall(b)) };
   };
@@ -143,18 +149,25 @@ export function paintWall(c, pts, seed, open?) {
     const [s1, v1] = corners[(i + 1) % corners.length], parts = Math.max(1, Math.ceil(Math.abs(s1 - s0) / 7));
     return Array.from({ length: parts }, (_, t) => at(s0 + (s1 - s0) * t / parts, v0 + (v1 - v0) * t / parts));
   });
-  const plane = (corners, tone) => { c.fillStyle = pickFrom(S, tone); c.beginPath(); trace(c, shape(corners)); c.fill(); };
+  const plane = (corners, tone) => {
+    const pts = shape(corners);
+    if (!c.gpu) { c.fillStyle = pickFrom(S, tone); c.beginPath(); trace(c, pts); c.fill(); }
+    else if (pts.some(p => p.high >= 6)) c.fill([pts], pickFrom(S, tone)); // lower than that there is no wall
+  };
   // One dry pull of the brush across a plane, running from one wall point to another
   const pull = (from, to, wid, tone, id) => {
     const a = at(...(from as [any, any])), b = at(...(to as [any, any])), len = Math.hypot(b.x - a.x, b.y - a.y);
     if (a.high >= 10 && len > 3) stroke(c, (a.x + b.x) / 2, (a.y + b.y) / 2, Math.atan2(b.y - a.y, b.x - a.x), len, wid, pickFrom(S, tone), seed + id);
   };
-  c.save();
-  c.beginPath();
-  for (const p of panels) trace(c, p);
-  c.clip('nonzero');
-  c.fillStyle = ink('s1');
-  c.fill('nonzero');
+  if (c.gpu) for (const p of panels) c.fill([p], ink('s1'));
+  else {
+    c.save();
+    c.beginPath();
+    for (const p of panels) trace(c, p);
+    c.clip('nonzero');
+    c.fillStyle = ink('s1');
+    c.fill('nonzero');
+  }
   for (let k = 0; k < edges.length - 1; k++) {
     const [l0, l1, l2] = edges[k], [r0, r1, r2] = edges[k + 1], width = r0[0] - l0[0], r = m => hash(seed, k, m);
     // Walls turned to the upper left catch more light; the far side loses it
@@ -175,7 +188,7 @@ export function paintWall(c, pts, seed, open?) {
     pull([l0[0], 0.05], l1, 2.6, 0, k * 17 + 5);
     if (r(12) < 0.7) pull(l1, [l2[0], 1], 2.6, 0, k * 17 + 6);
   }
-  c.restore();
+  if (!c.gpu) c.restore();
 }
 
 // A stairway: a dark riser then a lit tread, each a single pull of the brush

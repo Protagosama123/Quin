@@ -24,6 +24,37 @@ const hash = crypto.createHash('sha1').update(hills).digest('hex');
 if (process.argv.includes('--hash')) { console.log(hash); process.exit(); }
 assert.strictEqual(hash, 'ee48c3c4eae2d78047fa45ae1fc55c47a8667df7', 'hill shapes changed');
 
+// The world meter counts the ground it spans and the ponds that send a river
+assert.strictEqual(load().run(`JSON.stringify(worldCounts([{ type: 'land', x: -10, z: 0, w: 20, d: 10 }, { type: 'gen', x: 20, z: 5, w: 10, d: 10 }, { type: 'pond', x: 99, z: 99, w: 5, d: 5, streams: 1 }, { type: 'pond', x: 0, z: 0, w: 5, d: 5 }]))`),
+  '{"wide":40,"long":15,"lands":1,"hills":1,"ponds":2,"rivers":1}');
+
+// Rivers join: a later one ends on an earlier one, and the oldest keeps the course it has on its own
+const rivers = load().run(`
+  const at = (x, z) => (x >= 0 && x < 60 && z >= 0 && z < 60 ? 1 : 0), ways = { stair: () => false, trail: () => false };
+  const pools = [[5, 5], [45, 5], [5, 45], [45, 45], [25, 5], [25, 45]].map(([x, z], i) => ({ it: { id: i + 1, x, z, w: 7, d: 5, streams: 1 } }));
+  const all = joinedStreams(pools, at, new Set(), ways), alone = joinedStreams(pools.slice(0, 1), at, new Set(), ways);
+  const joins = (l, i) => { const e = l.pts[l.pts.length - 1]; return all.slice(0, i).some(o => o.pts.some(q => Math.hypot(q.x - e.x, q.y - e.y) < 6)); };
+  JSON.stringify({ joined: all.filter(joins).length, oldestSame: JSON.stringify(all[0]) === JSON.stringify(alone[0]) })`);
+assert.ok(JSON.parse(rivers).joined > 0 && JSON.parse(rivers).oldestSame, rivers);
+
+// A kept river route is thrown away when a tile on it changes, and kept when one far off does
+const kept = load().run(`
+  const at = (x, z) => (x >= 0 && x < 60 && z >= 0 && z < 60 ? 1 : 0), ways = { stair: () => false, trail: () => false };
+  const it = { id: 1, x: 5, z: 5, w: 7, d: 5, streams: 1 };
+  const first = keptPaths(it, at, new Set(), ways), far = keptPaths(it, at, new Set(['500,500']), ways);
+  const mid = first[0][first[0].length >> 1], bare = new Set([mid.x + ',' + mid.z]), moved = keptPaths(it, at, bare, ways);
+  JSON.stringify([first === far, moved === first, JSON.stringify(moved) === JSON.stringify(streamPaths(it, at, bare, ways))])`);
+assert.strictEqual(kept, '[true,false,true]');
+
+// A water square borrows its rim from its neighbours, and is rebuilt only when one of them changes
+assert.strictEqual(load().run(`
+  const size = WATER.chunk / WATER.cell, square = n => ({ cx: n, cy: 0, d: new Float32Array(size * size).fill(n + 1), f: new Float32Array(size * size), u: new Float32Array(size * size), v: new Float32Array(size * size) });
+  const chunks = new Map([['0,0', square(0)], ['1,0', square(1)]]), memo = new Map();
+  const first = squareGrid(chunks.get('0,0'), chunks, new Map(), memo), same = squareGrid(chunks.get('0,0'), chunks, memo, new Map());
+  chunks.set('1,0', square(1));
+  JSON.stringify([first.d[2 * first.size + 2], first.d[2 * first.size + size + 2], first.d[0], first === same, squareGrid(chunks.get('0,0'), chunks, memo, new Map()) === first])`),
+  '[1,2,-99,true,false]');
+
 // A save that cannot be read is copied aside before anything can write over it
 const KEY = load().run('KEY');
 for (const bad of ['{not json', '{"items":[{"type":"nope"}]}']) {
@@ -109,4 +140,8 @@ assert.ok(load().run(`(() => { const before = paintedFrom; app.preview = app.wor
 // The GPU eraser cuts the land's outline by side, so each side must end where it says
 const lip = load().run(`(() => { const { pts, sides } = landEdge({ w: 5, d: 3, id: 1 }); return JSON.stringify([sides[3] === pts.length, pts[sides[0]], pts[sides[1]], pts[sides[2]]]); })()`);
 assert.strictEqual(lip, '[true,{"x":160,"y":0},{"x":160,"y":96},{"x":0,"y":96}]');
+// Loops inside loops: a ring has one hole, and an island in the hole is filled again
+const nested = load().run(`(() => { const sq = (a, b) => [{ x: a, y: a }, { x: b, y: a }, { x: b, y: b }, { x: a, y: b }];
+  return JSON.stringify(nest([sq(0, 10), sq(2, 8), sq(4, 6), sq(20, 30)]).map(f => [f.outer[0].x, f.holes.map(h => h[0].x)])); })()`);
+assert.strictEqual(nested, '[[0,[2]],[4,[]],[20,[]]]');
 console.log('all tests passed');

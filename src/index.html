@@ -51,6 +51,13 @@ input,textarea{font:inherit;width:100%;padding:5px 8px;border:1px solid #d4d4d8;
 #msg.off{opacity:0}
 #sky{margin-top:16px;padding-top:12px;border-top:1px solid #e4e4e7}
 #sky[hidden]{display:none}
+#world{margin-top:16px;padding-top:12px;border-top:1px solid #e4e4e7}
+#meter{display:grid;grid-template-columns:1fr auto;gap:4px 8px;margin:0;font-variant-numeric:tabular-nums}
+#meter dt{color:#52525b}
+#meter dd{margin:0;text-align:right}
+#meter .sub{font-size:12px;color:#71717a}
+#meter dt.sub{padding-left:10px}
+#meter i{display:inline-block;width:8px;height:8px;border-radius:4px;margin-left:6px}
 #daylength,#rainmode{margin:4px 0 0;flex-wrap:wrap}
 #daylength button,#rainmode button{width:auto;height:auto;padding:4px 8px}
 #clock{font-variant-numeric:tabular-nums}
@@ -76,6 +83,7 @@ body.chara #tools{display:none}
 <aside><h2>Layers</h2><div id="layers"></div></aside>
 <main><div id="tabs"><button data-tab="world" class="on">World</button><button data-tab="character">Character</button></div><canvas id="chara" hidden></canvas><div id="charabar" hidden><button data-act="left" aria-label="Turn left">&#9664; Turn</button><button data-act="right" aria-label="Turn right">Turn &#9654;</button><button data-act="walk">Walk</button><button data-act="hold">Hold basket</button><button data-act="face">Face: happy</button><button data-act="toss">Throw apple</button></div><div id="game"></div><div id="msg"></div><div id="tools"></div></main>
 <aside class="right"><h2>Details</h2><div id="details"></div>
+<div id="world"><h2>World meter</h2><dl id="meter"></dl><p class="hint">In brackets: what your last change added. Dots are rough guides.</p></div>
 <div id="sky" hidden><h2>Time of day</h2>
   <label>Clock: <span id="clock">09:00</span><input id="hour" type="range" min="0" max="24" step="0.05" value="9"></label>
   <button id="run">Play day</button>
