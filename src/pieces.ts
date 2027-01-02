@@ -1,8 +1,8 @@
 import { app } from './state';
 import { record, replay } from './spread';
 import { shown, isTerrain, covers, T, facing, TYPES, SHADES, problem, sized, clamp, itemAt } from './world';
-import { generated, EDGE, shapeCfg, hash } from './terrain';
-import { paintLand, paintMound, paintHills, paintField, paintBoulder, paintSteps, paintTrail, PALETTE, num } from './paint';
+import { generated, outlines, EDGE, shapeCfg, hash } from './terrain';
+import { paintLand, paintMound, paintHills, paintField, paintBoulder, paintSteps, paintTrail, flowing as smooth, PALETTE, num } from './paint';
 import { hillPonds, pondTiles, drawTrees } from './sky';
 import { pondShape, planWater, waterSystem } from './water';
 import { settle } from './houses';
@@ -127,14 +127,17 @@ export function paintLandBlock(c, r, front, { x, y, clip }) {
 }
 
 export function drawGround() {
+  // Mid-drag only outlines are drawn (drawThings). Working out the whole world on every mouse move froze big maps
+  if (app.preview) return;
   const state = JSON.stringify([shown(), app.world.tinted, !!app.preview]);
   if (state === paintedFrom) return;
   const rects = shown().filter(isTerrain), heights = new Map();
   for (const type of ['land', 'gen', 'hill']) for (const r of rects.filter(i => i.type === type)) {
+    const extra = type === 'gen' && generated(r).extra; // once a hill, not once a tile: looking it up is slow
     for (let z = r.z; z < r.z + r.d; z++) for (let x = r.x; x < r.x + r.w; x++) {
       if (!covers(r, x, z)) continue;
       const k = x + ',' + z;
-      heights.set(k, type === 'land' ? 1 : type === 'gen' ? 1 + generated(r).extra[(z - r.z) * r.w + x - r.x] : (heights.get(k) || 0) + (r.h || 1));
+      heights.set(k, type === 'land' ? 1 : type === 'gen' ? 1 + extra[(z - r.z) * r.w + x - r.x] : (heights.get(k) || 0) + (r.h || 1));
     }
   }
   const at = (x, z) => heights.get(x + ',' + z) || 0;
@@ -289,14 +292,27 @@ export function drawThings() {
       app.things.lineStyle(1.5 / view.zoom, 0x18181b).strokeRect(h.x - size / 2, h.y - size / 2, size, size);
     }
   }
-  // Water is only painted on release, so show where a dragged pond will lie
-  if (app.preview) for (const p of app.preview) if (p.type === 'pond' && !app.world.items.includes(p))
-    app.things.fillStyle(num('q2'), 0.7).fillEllipse((p.x + p.w / 2) * T, (p.z + p.d / 2) * T, p.w * T * 0.86, p.d * T * 0.82);
+  if (app.preview) drawOutlines();
   if (app.ghost && !sized(app.ghost)) {
     const bad = problem(app.ghost);
     const s = shape(app.ghost);
     app.things.fillStyle(bad ? 0x18181b : 0xffffff, 0.55).fillRect(s.x, s.bottom - s.top - s.front, s.w, s.top + s.front);
     outline(app.ghost, bad ? 0x18181b : 0xffffff);
+  }
+}
+
+// Ground is only painted on release, so a dragged thing shows as its outline
+function drawOutlines() {
+  app.things.lineStyle(3 / view.zoom, 0x18181b);
+  for (const it of app.preview) {
+    if (!sized(it) || app.world.items.includes(it)) continue;
+    const x = it.x * T, y = it.z * T;
+    if (it.type === 'pond') app.things.fillStyle(num('q2'), 0.7).fillEllipse(x + it.w * T / 2, y + it.d * T / 2, it.w * T * 0.86, it.d * T * 0.82);
+    // A moved hill keeps its shape, so its base can be shown. A new size would have to be generated on every step
+    else if (it.type === 'gen' && app.drag?.mode === 'move')
+      for (const loop of outlines(generated(it).extra, it.w, it.d, 1))
+        app.things.strokePoints(smooth(loop.map(q => ({ x: x + q.x * T, y: y + q.y * T }))), true, true);
+    else app.things.strokeRect(x, y, it.w * T, it.d * T);
   }
 }
 

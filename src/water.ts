@@ -421,7 +421,8 @@ export function chunkKey(look, { chunk, grid, silt, sunk, dry, tufts }) {
 // Works out the ponds and streams; the tiles they cover are what trees and houses keep clear of
 export function planWater(pools, at, bare, look) {
   const gens = shown().filter(i => i.type === 'gen');
-  const local = (x, z) => gens.filter(g => covers(g, x, z)).map(g => ({ g, made: generated(g), i: x - g.x, j: z - g.z }));
+  const built = new Map(gens.map(g => [g, generated(g)])); // once a hill: these are asked tile by tile
+  const local = (x, z) => gens.filter(g => covers(g, x, z)).map(g => ({ g, made: built.get(g), i: x - g.x, j: z - g.z }));
   const ways = {
     stair: (x, z) => local(x, z).some(({ made, i, j }) => made.stairs.has(i + ',' + j)),
     trail: (x, z) => local(x, z).some(({ g, made, i, j }) => made.dirt.includes(j * g.w + i))

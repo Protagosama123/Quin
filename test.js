@@ -104,4 +104,6 @@ const map = load().run(`(() => {
   return JSON.stringify(out);
 })()`);
 assert.strictEqual(map, '[1,0,true,0,true,true,false,false]');
+// A drag works nothing out and repaints nothing: the ground waits for the release
+assert.ok(load().run(`(() => { const before = paintedFrom; app.preview = app.world.items.map(i => ({ ...i, x: i.x + 1 })); drawGround(); return paintedFrom === before; })()`));
 console.log('all tests passed');
