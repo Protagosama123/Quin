@@ -1,4 +1,4 @@
-import { editStarted } from './meter';
+import { editStarted, lap, lapsDone } from './meter';
 import { app } from './state';
 import { record, replay } from './spread';
 import { shown, isTerrain, covers, T, facing, TYPES, SHADES, problem, sized, clamp, itemAt } from './world';
@@ -224,11 +224,15 @@ export function drawGround() {
     const tiles = pondTiles(r, at, bare);
     pools.push({ it: r, tiles, shape: pondShape(r, tiles), key: JSON.stringify([r.x, r.z, r.w, r.d, r.id, tiles]) });
   }
+  lap('Ground');
   const flowing = planWater(pools, at, bare, look);
+  lap('River routes');
   waterSystem(pools, flowing, at, fast, used, look);
   app.waterTiles = flowing.wet;
   app.deepTiles = new Set(pools.flatMap(({ it, tiles }) => tiles.map(p => (it.x + p.x) + ',' + (it.z + p.y))));
+  lap('Water');
   settle(at);
+  lap('Houses');
   for (const [slot, p] of pieces) if (!used.has(slot)) {
     pieces.delete(slot);
     // Land leaves a moment late, so a hill fading in over it never shows bare paper
@@ -236,7 +240,10 @@ export function drawGround() {
     else drop(p.img);
   }
   for (const slot of pending.keys()) if (!used.has(slot)) cancel(slot);
+  lap('Ground');
   drawTrees(fast, at);
+  lap('Trees');
+  lapsDone();
   paintedFrom = state;
 }
 
